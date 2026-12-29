@@ -304,6 +304,9 @@ if WIN:
     _proto(gdi32, "DeleteDC", wintypes.BOOL, ctypes.c_void_p)
     _proto(gdi32, "SetBkColor", wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
     _proto(user32, "GetCursorPos", wintypes.BOOL, ctypes.c_void_p)
+    _proto(user32, "SetCapture", wintypes.HWND, wintypes.HWND)
+    _proto(user32, "ReleaseCapture", wintypes.BOOL)
+    _proto(user32, "GetCapture", wintypes.HWND)
 
     import scriva_ui as UI
 
@@ -355,6 +358,23 @@ if WIN:
             ("ptMinTrackSize", wintypes.POINT),
             ("ptMaxTrackSize", wintypes.POINT),
         ]
+
+    # Lista suspensa: a classe de janela é registrada UMA vez, com um único
+    # wndproc permanente que repassa as mensagens para a lista aberta no
+    # momento. (Antes cada lista registrava o próprio wndproc; a partir da
+    # segunda abertura o Windows mantinha o wndproc velho e os cliques caíam
+    # na lista anterior — a lista nova travava e nunca fechava.)
+    _POPUP_ATIVO = {"proc": None, "hwnd": None, "callback": None}
+
+    def _wndproc_popup(hwnd, msg, wp, lp):
+        alvo = _POPUP_ATIVO["proc"]
+        if alvo is not None and hwnd == _POPUP_ATIVO["hwnd"]:
+            try:
+                return alvo(hwnd, msg, wp, lp)
+            except Exception as e:
+                aviso(f"Erro na lista suspensa ({e}).")
+        return user32.DefWindowProcW(hwnd, msg, wp, lp)
+
 
 
 def aviso(msg):
@@ -1648,6 +1668,8 @@ class JanelaPrincipal:
             self._abrir_dia(hwnd, datas[escolha].isoformat())
 
     def _clicar(self, hwnd, x, y, L):
+        if getattr(self, "_em_popup", False):
+            return  # lista suspensa aberta: ela mesma trata os cliques
         alvo = self._hit(x, y, L)
         if alvo is None or alvo != "campo":
             if self.edit_foco:
@@ -2639,8 +2661,12 @@ class JanelaPrincipal:
     def _popup(
         self, hwnd_pai, ancora, itens, idx_atual, largura=None, linha_alt=30, max_vis=8
     ):
-        """Lista suspensa escura com o mesmo acabamento; devolve o índice ou None."""
-        if not itens:
+        """Lista suspensa escura com o mesmo acabamento; devolve o índice ou None.
+
+        Enquanto aberta prende o mouse (SetCapture): clicar num item escolhe,
+        clicar fora / Esc / trocar de janela fecha sem escolher. Nunca abre
+        uma lista por cima da outra."""
+        if not itens or getattr(self, "_em_popup", False):
             return None
         x, y, w, h = ancora
         larg = int(largura or max(w, 160))
@@ -2680,16 +2706,9 @@ class JanelaPrincipal:
 
         def pintar():
             sup.retangulo(
-                0,
-                0,
-                larg,
-                alt,
-                fill=(24, 21, 17),
-                fill2=(16, 14, 13),
-                angulo=90,
-                r=10,
-                borda=(228, 200, 142, 160),
-                bw=1.0,
+                0, 0, larg, alt,
+                fill=(24, 21, 17), fill2=(16, 14, 13), angulo=90, r=10,
+                borda=(228, 200, 142, 160), bw=1.0,
             )
             for i in range(vis):
                 k = est["topo"] + i
@@ -2697,47 +2716,23 @@ class JanelaPrincipal:
                     break
                 ry = pad + i * linha_alt
                 if k == est["hov"]:
-                    sup.retangulo(
-                        5, ry, larg - 10, linha_alt, r=7, fill=(217, 184, 120, 46)
-                    )
+                    sup.retangulo(5, ry, larg - 10, linha_alt, r=7, fill=(217, 184, 120, 46))
                 elif k == est["sel"]:
-                    sup.retangulo(
-                        5, ry, larg - 10, linha_alt, r=7, fill=(217, 184, 120, 24)
-                    )
+                    sup.retangulo(5, ry, larg - 10, linha_alt, r=7, fill=(217, 184, 120, 24))
                 dest = k in (est["hov"], est["sel"])
                 sup.texto(
-                    str(itens[k]),
-                    18,
-                    ry,
-                    larg - 46,
-                    linha_alt,
-                    "Segoe UI",
-                    13,
-                    UI.MARFIM if dest else UI.TEXTO,
-                    600 if k == est["sel"] else 400,
+                    str(itens[k]), 18, ry, larg - 46, linha_alt, "Segoe UI", 13,
+                    UI.MARFIM if dest else UI.TEXTO, 600 if k == est["sel"] else 400,
                     flags=UI.DT_ESQ | UI.DT_PONTA,
                 )
                 if k == est["sel"]:
-                    sup.icone(
-                        0xE73E, larg - 22, ry + linha_alt / 2.0, 10, UI.CHAMPANHE_CLARO
-                    )
+                    sup.icone(0xE73E, larg - 22, ry + linha_alt / 2.0, 10, UI.CHAMPANHE_CLARO)
             if n > vis:
-                sup.retangulo(
-                    larg - 9,
-                    pad + 3,
-                    3,
-                    (alt - 2 * pad - 6),
-                    r=1.5,
-                    fill=(255, 244, 226, 26),
-                )
+                sup.retangulo(larg - 9, pad + 3, 3, alt - 2 * pad - 6, r=1.5, fill=(255, 244, 226, 26))
                 h_trilho = alt - 2 * pad - 6
                 h_cursor = max(16, int(h_trilho * vis / n))
-                y_cursor = (
-                    pad + 3 + int((h_trilho - h_cursor) * est["topo"] / max(1, n - vis))
-                )
-                sup.retangulo(
-                    larg - 9, y_cursor, 3, h_cursor, r=1.5, fill=(217, 184, 120, 190)
-                )
+                y_cursor = pad + 3 + int((h_trilho - h_cursor) * est["topo"] / max(1, n - vis))
+                sup.retangulo(larg - 9, y_cursor, 3, h_cursor, r=1.5, fill=(217, 184, 120, 190))
 
         def garantir_visivel():
             if est["sel"] < est["topo"]:
@@ -2745,6 +2740,15 @@ class JanelaPrincipal:
             elif est["sel"] >= est["topo"] + vis:
                 est["topo"] = est["sel"] - vis + 1
             est["topo"] = max(0, min(n - vis, est["topo"]))
+
+        def item_em(mx, my):
+            """Índice do item sob (mx, my) no cliente da lista, ou -1."""
+            if not (0 <= mx < larg - 10):
+                return -1
+            if not (pad <= my < pad + vis * linha_alt):
+                return -1
+            k = est["topo"] + int((my - pad) // linha_alt)
+            return k if 0 <= k < n else -1
 
         def proc(ph, pm, pw, pl):
             if pm == 0x000F:  # WM_PAINT
@@ -2756,65 +2760,81 @@ class JanelaPrincipal:
             if pm == 0x0014:  # WM_ERASEBKGND
                 return 1
             if pm == 0x0200:  # WM_MOUSEMOVE
+                mx = ctypes.c_short(pl & 0xFFFF).value
                 my = ctypes.c_short((pl >> 16) & 0xFFFF).value
-                k = est["topo"] + int((my - pad) // linha_alt)
-                nv = k if (pad <= my < pad + vis * linha_alt and 0 <= k < n) else -1
+                nv = item_em(mx, my)
                 if nv != est["hov"]:
                     est["hov"] = nv
                     user32.InvalidateRect(ph, None, False)
                 return 0
-            if pm == 0x0201:  # WM_LBUTTONDOWN
+            if pm in (0x0201, 0x0204, 0x0207):  # botão esquerdo/direito/meio apertado
+                mx = ctypes.c_short(pl & 0xFFFF).value
                 my = ctypes.c_short((pl >> 16) & 0xFFFF).value
-                k = est["topo"] + int((my - pad) // linha_alt)
-                if pad <= my < pad + vis * linha_alt and 0 <= k < n:
-                    est["res"] = k
-                    est["fim"] = True
+                k = item_em(mx, my) if pm == 0x0201 else -1
+                est["res"] = k if k >= 0 else None
+                est["fim"] = True  # clicou fora da lista: fecha sem escolher
                 return 0
             if pm == 0x020A and n > vis:  # WM_MOUSEWHEEL
                 delta = ctypes.c_short((pw >> 16) & 0xFFFF).value
-                est["topo"] = max(
-                    0, min(n - vis, est["topo"] + (-1 if delta > 0 else 1))
-                )
+                est["topo"] = max(0, min(n - vis, est["topo"] + (-1 if delta > 0 else 1)))
+                est["hov"] = -1
                 user32.InvalidateRect(ph, None, False)
                 return 0
             if pm == 0x0100:  # WM_KEYDOWN
                 if pw == 0x1B:  # Esc
                     est["fim"] = True
-                elif pw == 0x28:  # ↓
+                elif pw in (0x28, 0x22):  # ↓ / PageDown
                     est["sel"] = min(n - 1, est["sel"] + 1)
                     garantir_visivel()
                     user32.InvalidateRect(ph, None, False)
-                elif pw == 0x26:  # ↑
+                elif pw in (0x26, 0x21):  # ↑ / PageUp
                     est["sel"] = max(0, est["sel"] - 1)
+                    garantir_visivel()
+                    user32.InvalidateRect(ph, None, False)
+                elif pw == 0x24:  # Home
+                    est["sel"] = 0
+                    garantir_visivel()
+                    user32.InvalidateRect(ph, None, False)
+                elif pw == 0x23:  # End
+                    est["sel"] = n - 1
                     garantir_visivel()
                     user32.InvalidateRect(ph, None, False)
                 elif pw in (0x0D, 0x20):  # Enter / Espaço
                     est["res"] = est["sel"]
                     est["fim"] = True
                 return 0
-            if pm == 0x0006 and (pw & 0xFFFF) == 0:  # WM_ACTIVATE: perdeu foco
+            if pm == 0x0215:  # WM_CAPTURECHANGED: soltou o mouse -> fecha
+                est["fim"] = True
+                return 0
+            if pm == 0x0006 and (pw & 0xFFFF) == 0:  # WM_ACTIVATE(WA_INACTIVE)
                 est["fim"] = True
                 return 0
             if pm == 0x0008:  # WM_KILLFOCUS
                 est["fim"] = True
                 return 0
+            if pm == 0x0002:  # WM_DESTROY
+                est["fim"] = True
+                return 0
             return user32.DefWindowProcW(ph, pm, pw, pl)
 
-        callback = WNDPROC_T(proc)
         instancia = kernel32.GetModuleHandleW(None)
-        wc = WNDCLASS_T(
-            0x00020000,
-            callback,
-            0,
-            0,
-            instancia,
-            None,
-            user32.LoadCursorW(None, ctypes.c_void_p(32512)),
-            None,
-            None,
-            "ScrivaPopupLista",
-        )
-        user32.RegisterClassW(ctypes.byref(wc))
+        if _POPUP_ATIVO["callback"] is None:
+            # classe registrada uma única vez, com o despachante permanente
+            _POPUP_ATIVO["callback"] = WNDPROC_T(_wndproc_popup)
+            wc = WNDCLASS_T(
+                0x00020000,
+                _POPUP_ATIVO["callback"],
+                0,
+                0,
+                instancia,
+                None,
+                user32.LoadCursorW(None, ctypes.c_void_p(32512)),
+                None,
+                None,
+                "ScrivaPopupLista",
+            )
+            user32.RegisterClassW(ctypes.byref(wc))
+        self._em_popup = True
         hp = user32.CreateWindowExW(
             0x00000080 | 0x00000008,
             "ScrivaPopupLista",
@@ -2830,14 +2850,19 @@ class JanelaPrincipal:
             None,
         )
         if not hp:
+            self._em_popup = False
             sup.fechar()
             return None
+        _POPUP_ATIVO["proc"] = proc
+        _POPUP_ATIVO["hwnd"] = hp
         try:
             user32.SetWindowRgn(
                 hp, gdi32.CreateRoundRectRgn(0, 0, larg + 1, alt + 1, 20, 20), True
             )
             user32.ShowWindow(hp, 5)
             user32.SetForegroundWindow(hp)
+            user32.SetFocus(hp)
+            user32.SetCapture(hp)  # todo clique vai para a lista enquanto ela está aberta
             msg = wintypes.MSG()
             while not est["fim"]:
                 r_ = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
@@ -2846,8 +2871,13 @@ class JanelaPrincipal:
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
+            if user32.GetCapture() == hp:
+                user32.ReleaseCapture()
+            _POPUP_ATIVO["proc"] = None
+            _POPUP_ATIVO["hwnd"] = None
             if user32.IsWindow(hp):
                 user32.DestroyWindow(hp)
+            self._em_popup = False
             sup.fechar()
             user32.SetForegroundWindow(hwnd_pai)
             self._invalidar(hwnd_pai)

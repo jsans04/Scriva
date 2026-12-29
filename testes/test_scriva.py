@@ -517,6 +517,28 @@ class TestInterfacePremium(unittest.TestCase):
         self.assertIn('CFG.get("animacao", True)', rodar)
         self.assertIn("anim_esconder", rodar)
 
+    def test_lista_suspensa_uma_classe_um_despachante(self):
+        # Regressão: a lista travava a partir da 2ª abertura porque a classe
+        # "ScrivaPopupLista" guardava o wndproc da primeira lista. Agora a
+        # classe é registrada uma vez com um despachante permanente, o mouse
+        # fica capturado enquanto a lista está aberta e clicar fora fecha.
+        import inspect
+
+        import scriva
+
+        pop = inspect.getsource(scriva.JanelaPrincipal._popup)
+        self.assertIn('_POPUP_ATIVO["callback"] is None', pop)
+        self.assertNotIn("callback = WNDPROC_T(proc)", pop)
+        self.assertIn('_POPUP_ATIVO["proc"] = proc', pop)
+        self.assertIn("SetCapture(hp)", pop)
+        self.assertIn("ReleaseCapture()", pop)
+        self.assertIn("0x0215", pop)  # WM_CAPTURECHANGED fecha a lista
+        desp = inspect.getsource(scriva._wndproc_popup)
+        self.assertIn('_POPUP_ATIVO["proc"]', desp)
+        self.assertIn("DefWindowProcW", desp)
+        clicar = inspect.getsource(scriva.JanelaPrincipal._clicar)
+        self.assertIn("_em_popup", clicar)
+
     def test_reabrir_pela_bandeja_e_pelo_atalho(self):
         # Regressão: clicar no ícone da bandeja ou no atalho de novo tem que
         # mostrar/restaurar/trazer a janela para a frente em qualquer estado

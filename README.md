@@ -207,6 +207,7 @@ Testes de interface com evidência visual (gravam capturas em
 
 ```
 python\python.exe testes\teste_interface.py    (janela, pílula em 3 posições, excluir, diário, persistência)
+python\python.exe testes\teste_listas_reais.py  (combos Tecla/Modo/Idioma/Modelo com mouse de verdade)
 python\python.exe testes\teste_real_motor.py   (F2/F10/Ctrl+Alt+V com o Parakeet real e fala sintética)
 ```
 

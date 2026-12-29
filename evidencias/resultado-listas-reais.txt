@@ -1,0 +1,26 @@
+[PASSOU] 1 lista aberta após clique real no combo Tecla — 1
+[PASSOU] Clicar em F3 fecha a lista — 0
+[PASSOU] config.json guardou tecla F3 — F3
+[PASSOU] Segunda abertura da lista abre 1 lista (sem travar) — 1
+[PASSOU] Clicar em F5 fecha a lista (2ª vez) — 0
+[PASSOU] Terceira abertura: escolher F2 fecha a lista — 0
+[PASSOU] Voltou para F2 no config — F2
+[PASSOU] Lista abriu de novo — 1
+[PASSOU] Clicar FORA fecha a lista — 0
+[PASSOU] Clicar no combo de novo fecha a lista (não empilha) — 1->0
+[PASSOU] Esc fecha a lista — 1->0
+[PASSOU] Teclado ↓ + Enter escolhe e fecha — 0
+[PASSOU] Teclado ↑ + Enter volta para F2 — 0
+[PASSOU] Lista de Modelo de voz abre — 1
+[PASSOU] Escolher modelo fecha a lista — 0
+[PASSOU] Voltar ao primeiro modelo fecha a lista — 0
+[PASSOU] Lista do combo 1 abre — 1
+[PASSOU] Escolher item do combo 1 fecha — 0
+[PASSOU] Lista do combo 2 abre — 1
+[PASSOU] Escolher item do combo 2 fecha — 0
+[PASSOU] Sequência final de listas sem sobras — 0
+[PASSOU] Modo de volta em Tocar para ligar/desligar — 0
+[PASSOU] Depois de todas as listas, F2 ainda grava e mostra a pílula
+[PASSOU] App continua normal depois de gravar (janela visível, nenhuma lista presa)
+
+TUDO PASSOU
