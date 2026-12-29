@@ -159,6 +159,28 @@ Etapa 'Atalhos na area de trabalho' {
     Write-Host "Atalhos: OK"
 } $false | Out-Null
 
+Etapa 'Atalhos no menu Iniciar' {
+    # tambem no Iniciar: aparece em Todos os aplicativos, na busca e pode ser
+    # fixado com o botao direito > Fixar em Iniciar
+    $ws = New-Object -ComObject WScript.Shell
+    $iniciar = [Environment]::GetFolderPath('Programs')
+    $atalho = $ws.CreateShortcut("$iniciar\Scriva.lnk")
+    $atalho.TargetPath = "$base\python\pythonw.exe"
+    $atalho.Arguments = "`"$base\scriva.py`""
+    $atalho.WorkingDirectory = $base
+    $atalho.Description = 'Scriva - ditado por voz: toque F2, fale e o texto aparece onde o cursor estiver'
+    $atalho.IconLocation = "$base\scriva.ico"
+    $atalho.Save()
+    $atalho = $ws.CreateShortcut("$iniciar\Scriva CLI.lnk")
+    $atalho.TargetPath = "$base\python\python.exe"
+    $atalho.Arguments = "-i `"$base\scriva.py`" status"
+    $atalho.WorkingDirectory = $base
+    $atalho.Description = 'Scriva CLI - historico, transcrever arquivo, reunioes'
+    $atalho.IconLocation = "$base\scriva.ico"
+    $atalho.Save()
+    Write-Host "Iniciar: OK"
+} $false | Out-Null
+
 Write-Host ""
 if ($avisos.Count -gt 0) {
     Write-Host "Instalacao terminou COM AVISOS nas etapas: $($avisos -join ', ')" -ForegroundColor Yellow
