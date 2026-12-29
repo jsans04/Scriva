@@ -1,0 +1,32 @@
+{
+  "tecla": "F9",
+  "modo": "segurar",
+  "tecla_reuniao": "F10",
+  "idioma": "pt",
+  "modelo": "modelos/ggml-base-q5_1.bin",
+  "threads": 4,
+  "colar_automatico": true,
+  "restaurar_area_transferencia": true,
+  "historico": true,
+  "historico_dias": 7,
+  "max_segundos": 120,
+  "som": true,
+  "animacao": true,
+  "janela_ao_abrir": true,
+  "vocabulario": [],
+  "substituicoes": {},
+  "limpezas": {
+    "marcadores": true,
+    "comandos_falados": true,
+    "vicios": false,
+    "repetidas": true,
+    "pontuacao": true
+  },
+  "scripts_saida": [],
+  "regras_por_app": {},
+  "opencode_reescrever": false,
+  "opencode_comando": "opencode",
+  "api_local": false,
+  "api_porta": 8765,
+  "api_token": ""
+}

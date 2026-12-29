@@ -1,0 +1,17 @@
+# binarios e dados locais (o instalar.bat baixa o que falta)
+python/
+whisper/
+modelos/
+vc_redist.exe
+
+# seus dados
+config.json
+historico.jsonl
+reunioes/
+*.log
+
+# sobras
+__pycache__/
+*.pyc
+Thumbs.db
+desktop.ini
