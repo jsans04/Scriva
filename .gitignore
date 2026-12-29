@@ -7,8 +7,10 @@ vc_redist.exe
 # seus dados
 config.json
 historico.jsonl
+diario.json
 reunioes/
 *.log
+evidencias/00-app-real-aberto.png
 
 # sobras
 __pycache__/

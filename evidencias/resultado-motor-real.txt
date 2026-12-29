@@ -1,0 +1,8 @@
+[PASSOU] F2: pílula 'Gravando…' aparece em superior-centro com o motor real — (872, 24, 176, 36)
+[PASSOU] F2: Parakeet real transcreveu e gravou no histórico — 'Bom dia, senhor Sam! Esta é uma fala de teste para.'
+[PASSOU] F2: ditado pronto dispara a colagem do texto — ['Bom dia, senhor Sam! Esta é uma fala de teste para.']
+[PASSOU] Ctrl+Alt+V recoloca o último ditado (mesmo texto de novo) — 1 -> 2 colagens
+[PASSOU] F10: reunião começa e a pílula aparece
+[PASSOU] F10: reunião é transcrita e salva em reunioes/*.md com o motor real — reuniao-2026-12-29-161632.md
+
+TUDO PASSOU

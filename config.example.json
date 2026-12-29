@@ -12,6 +12,7 @@
   "max_segundos": 120,
   "som": true,
   "animacao": true,
+  "posicao_animacao": "inferior-centro",
   "janela_ao_abrir": true,
   "vocabulario": [],
   "substituicoes": {},

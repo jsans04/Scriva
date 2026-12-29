@@ -23,7 +23,7 @@ import threading
 import time
 import urllib.request
 import wave
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 BASE = Path(__file__).resolve().parent
@@ -31,20 +31,32 @@ sys.path.insert(0, str(BASE))  # Python embutido tem sys.path restrito
 
 from scriva_core import (
     MODELOS,
+    PADRAO,
+    POSICOES,
     TECLAS,
     buscar_historico,
     buscar_reunioes,
     carregar_config,
     comando_parakeet,
     comando_whisper,
+    data_por_extenso,
+    entradas_diario,
     estatisticas_historico,
-    listar_reunioes,
+    excluir_historico,
+    ler_diario,
+    ler_historico,
+    limpar_historico,
     limpar_texto,
+    listar_reunioes,
     mensagem_erro_whisper,
+    nome_modelo,
     podar_historico,
+    posicao_pilula,
     processar_saida,
     registrar_historico,
+    rotulo_dia,
     salvar_config,
+    salvar_diario,
     segmentos_parakeet,
 )
 
@@ -290,6 +302,59 @@ if WIN:
     )
     _proto(gdi32, "DeleteObject", wintypes.BOOL, ctypes.c_void_p)
     _proto(gdi32, "DeleteDC", wintypes.BOOL, ctypes.c_void_p)
+    _proto(gdi32, "SetBkColor", wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+    _proto(user32, "GetCursorPos", wintypes.BOOL, ctypes.c_void_p)
+
+    import scriva_ui as UI
+
+    WNDPROC_T = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t,
+        wintypes.HWND,
+        wintypes.UINT,
+        wintypes.WPARAM,
+        wintypes.LPARAM,
+    )
+
+    class WNDCLASS_T(ctypes.Structure):
+        _fields_ = [
+            ("style", wintypes.UINT),
+            ("lpfnWndProc", WNDPROC_T),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", wintypes.HINSTANCE),
+            ("hIcon", wintypes.HICON),
+            ("hCursor", wintypes.HANDLE),
+            ("hbrBackground", wintypes.HANDLE),
+            ("lpszMenuName", wintypes.LPCWSTR),
+            ("lpszClassName", wintypes.LPCWSTR),
+        ]
+
+    class PAINTSTRUCT(ctypes.Structure):
+        _fields_ = [
+            ("hdc", wintypes.HDC),
+            ("fErase", wintypes.BOOL),
+            ("rcPaint", wintypes.RECT),
+            ("fRestore", wintypes.BOOL),
+            ("fIncUpdate", wintypes.BOOL),
+            ("rgbReserved", ctypes.c_byte * 32),
+        ]
+
+    class TRACKMOUSEEVENT(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("dwFlags", wintypes.DWORD),
+            ("hwndTrack", wintypes.HWND),
+            ("dwHoverTime", wintypes.DWORD),
+        ]
+
+    class MINMAXINFO(ctypes.Structure):
+        _fields_ = [
+            ("ptReserved", wintypes.POINT),
+            ("ptMaxSize", wintypes.POINT),
+            ("ptMaxPosition", wintypes.POINT),
+            ("ptMinTrackSize", wintypes.POINT),
+            ("ptMaxTrackSize", wintypes.POINT),
+        ]
 
 
 def aviso(msg):
@@ -550,52 +615,98 @@ def colar_texto(texto):
 
 
 # ------------------------------------------------------------------- bandeja
+# Handle da janela oculta da bandeja (a janela principal posta um pedido de
+# balão para cá quando o usuário manda o Scriva para a bandeja).
+HWND_BANDEJA = {"hwnd": None}
+
+if WIN:
+    _WNDPROC_B = ctypes.WINFUNCTYPE(
+        ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM
+    )
+
+    class _WNDCLASS_B(ctypes.Structure):
+        _fields_ = [
+            ("style", wintypes.UINT),
+            ("lpfnWndProc", _WNDPROC_B),
+            ("cbClsExtra", ctypes.c_int),
+            ("cbWndExtra", ctypes.c_int),
+            ("hInstance", wintypes.HINSTANCE),
+            ("hIcon", wintypes.HICON),
+            ("hCursor", wintypes.HANDLE),
+            ("hbrBackground", wintypes.HANDLE),
+            ("lpszMenuName", wintypes.LPCWSTR),
+            ("lpszClassName", wintypes.LPCWSTR),
+        ]
+
+    class NOTIFYICONDATAW(ctypes.Structure):
+        _fields_ = [
+            ("cbSize", wintypes.DWORD),
+            ("hWnd", wintypes.HWND),
+            ("uID", wintypes.UINT),
+            ("uFlags", wintypes.UINT),
+            ("uCallbackMessage", wintypes.UINT),
+            ("hIcon", wintypes.HICON),
+            ("szTip", wintypes.WCHAR * 128),
+            ("dwState", wintypes.DWORD),
+            ("dwStateMask", wintypes.DWORD),
+            ("szInfo", wintypes.WCHAR * 256),
+            ("uVersion", wintypes.UINT),
+            ("szInfoTitle", wintypes.WCHAR * 64),
+            ("dwInfoFlags", wintypes.DWORD),
+        ]
+
+
 def bandeja(estado, janela=None):
     try:
-        WM_USER, NIF = 0x0400, 0x1 | 0x2 | 0x4
-        WNDPROC = ctypes.WINFUNCTYPE(
-            ctypes.c_ssize_t,
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
+        WM_USER = 0x0400
+        NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 4
+        NIF = 0x1 | 0x2 | 0x4  # MESSAGE | ICON | TIP
+        NIF_INFO = 0x10
+        NIIF_INFO = 0x1
+        try:
+            _proto(
+                user32,
+                "RegisterWindowMessageW",
+                wintypes.UINT,
+                ctypes.c_wchar_p,
+            )
+            WM_TAREFAS = user32.RegisterWindowMessageW("TaskbarCreated")
+        except Exception:
+            WM_TAREFAS = 0
+        shell32 = ctypes.windll.shell32
+        _proto(
+            shell32, "Shell_NotifyIconW", wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p
         )
+        ref = {"nid": None}
 
         def proc(hwnd, msg, wp, lp):
-            if msg == WM_USER + 1 and lp == 0x0202 and janela:  # clique esquerdo
+            nid = ref["nid"]
+            if msg == WM_USER + 1 and lp in (0x0202, 0x0203) and janela:
+                # clique esquerdo (soltar) ou duplo clique: abre a janela
                 janela.mostrar()
-            if msg == WM_USER + 1 and lp == 0x0205:  # clique direito: sair
+            elif msg == WM_USER + 1 and lp == 0x0205:  # clique direito: sair
                 estado["sair"] = True
                 user32.PostQuitMessage(0)
+            elif msg == WM_USER + 2 and nid is not None:
+                # balão avisando que o Scriva continua ali depois do X
+                nid.uFlags = NIF_INFO
+                nid.szInfoTitle = "Scriva"
+                nid.szInfo = (
+                    "O Scriva continua aqui. Clique no gato para abrir de novo."
+                )
+                nid.dwInfoFlags = NIIF_INFO
+                shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+                nid.uFlags = NIF
+                nid.szInfo = ""
+                nid.szInfoTitle = ""
+                nid.dwInfoFlags = 0
+            elif WM_TAREFAS and msg == WM_TAREFAS and nid is not None:
+                # o Explorador reiniciou: põe o ícone de volta
+                shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
             return user32.DefWindowProcW(hwnd, msg, wp, lp)
 
-        class WNDCLASS(ctypes.Structure):
-            _fields_ = [
-                ("style", wintypes.UINT),
-                ("lpfnWndProc", WNDPROC),
-                ("cbClsExtra", ctypes.c_int),
-                ("cbWndExtra", ctypes.c_int),
-                ("hInstance", wintypes.HINSTANCE),
-                ("hIcon", wintypes.HICON),
-                ("hCursor", wintypes.HANDLE),
-                ("hbrBackground", wintypes.HANDLE),
-                ("lpszMenuName", wintypes.LPCWSTR),
-                ("lpszClassName", wintypes.LPCWSTR),
-            ]
-
-        class NOTIFYICONDATA(ctypes.Structure):
-            _fields_ = [
-                ("cbSize", wintypes.DWORD),
-                ("hWnd", wintypes.HWND),
-                ("uID", wintypes.UINT),
-                ("uFlags", wintypes.UINT),
-                ("uCallbackMessage", wintypes.UINT),
-                ("hIcon", wintypes.HICON),
-                ("szTip", wintypes.WCHAR * 128),
-            ]
-
-        callback = WNDPROC(proc)
-        wc = WNDCLASS(
+        callback = _WNDPROC_B(proc)
+        wc = _WNDCLASS_B(
             0,
             callback,
             0,
@@ -611,25 +722,22 @@ def bandeja(estado, janela=None):
         hwnd = user32.CreateWindowExW(
             0, "ScrivaBandeja", "Scriva", 0, 0, 0, 0, 0, None, None, wc.hInstance, None
         )
-        nid = NOTIFYICONDATA(
-            ctypes.sizeof(NOTIFYICONDATA),
-            hwnd,
-            1,
-            NIF,
-            WM_USER + 1,
-            icone_app(user32.GetSystemMetrics(49)),
-            "Scriva — clique para abrir; botão direito para sair",
-        )
-        shell32 = ctypes.windll.shell32
-        _proto(
-            shell32, "Shell_NotifyIconW", wintypes.BOOL, wintypes.DWORD, ctypes.c_void_p
-        )
-        shell32.Shell_NotifyIconW(0, ctypes.byref(nid))
+        HWND_BANDEJA["hwnd"] = hwnd
+        nid = NOTIFYICONDATAW()
+        nid.cbSize = ctypes.sizeof(NOTIFYICONDATAW)
+        nid.hWnd = hwnd
+        nid.uID = 1
+        nid.uFlags = NIF
+        nid.uCallbackMessage = WM_USER + 1
+        nid.hIcon = icone_app(user32.GetSystemMetrics(49))
+        nid.szTip = "Scriva — clique para abrir; botão direito para sair"
+        ref["nid"] = nid
+        shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
-        shell32.Shell_NotifyIconW(2, ctypes.byref(nid))
+        shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
     except Exception as e:
         aviso(f"Sem ícone na bandeja ({e}); o ditado continua.")
 
@@ -1080,15 +1188,28 @@ class Animacao:
             else:
                 quadro.onda(agora, hist)
 
-        # Posição: topo central da área útil (perto da webcam/microfone da tampa)
+        # Posição na tela: uma das 6 posições de CFG["posicao_animacao"],
+        # recalculada a cada quadro — muda ao vivo quando a janela troca.
         area = RECT()
         user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)
-        x = area.left + (area.right - area.left - self.LARGURA) // 2
-        y = area.top + 24
+        util = (area.left, area.top, area.right, area.bottom)
+        pos = {"x": 0, "y": 0, "chave": None}
+
+        def calcular_posicao():
+            chave = CFG.get("posicao_animacao", PADRAO["posicao_animacao"])
+            nx, ny = posicao_pilula(chave, self.LARGURA, self.ALTURA, util)
+            mudou = chave != pos["chave"] or (nx, ny) != (pos["x"], pos["y"])
+            pos["x"], pos["y"], pos["chave"] = nx, ny, chave
+            return mudou
+
+        calcular_posicao()
+        x, y = pos["x"], pos["y"]
 
         def proc(hwnd, msg, wp, lp):
             if msg == WM_TIMER:
                 desejado = self._desejado["texto"]
+                if not CFG.get("animacao", True):
+                    desejado = None  # animação desligada nas configurações: some
                 if desejado != mostrado["texto"]:
                     antes = mostrado["texto"]
                     mostrado["texto"] = desejado
@@ -1097,6 +1218,7 @@ class Animacao:
                         estado["nv"] = 0.0
                         estado["ultimo"] = 0.0
                         estado["historico"] = []
+                        calcular_posicao()
                         desenhar(time.perf_counter())
                         apresentar()
                         user32.SetWindowPos(
@@ -1106,6 +1228,8 @@ class Animacao:
                     elif not desejado:
                         user32.ShowWindow(hwnd, 0)  # SW_HIDE
                 if mostrado["texto"]:
+                    # A pílula pode ter mudado de posição (seletor na janela)
+                    calcular_posicao()
                     desenhar(time.perf_counter())
                     apresentar()
                 return 0
@@ -1163,7 +1287,7 @@ class Animacao:
         def apresentar():
             """Entrega o quadro inteiro ao compositor (alpha por pixel, atômico)."""
             ctypes.memmove(bits.value, quadro.buf, quadro.tamanho)
-            destino = POINT(x, y)
+            destino = POINT(pos["x"], pos["y"])
             tam = SIZE(self.LARGURA, self.ALTURA)
             origem = POINT(0, 0)
             mistura = BLENDFUNCTION(0, 0, 255, 1)  # AC_SRC_OVER + AC_SRC_ALPHA
@@ -1197,27 +1321,58 @@ class Animacao:
 
 
 # --------------------------------------------------------- janela principal
+def _dentro(rect, x, y):
+    return rect[0] <= x < rect[0] + rect[2] and rect[1] <= y < rect[1] + rect[3]
+
+
 class JanelaPrincipal:
-    """Janela visível do Scriva (tipo a do Hex): estado, configurações
-    simples e histórico recente. Win32 puro, thread própria.
-    Fechar (X) só minimiza para a bandeja; sair é pelo botão Sair
-    ou clique direito no ícone da bandeja."""
+    """Janela premium do Scriva: preto profundo, cartões em vidro escuro,
+    fios e acentos dourado champanhe. Win32 puro + GDI+ (scriva_ui) em
+    thread própria. Fechar (X) minimiza para a bandeja; sair é pelo botão
+    Sair do Scriva ou clique direito no ícone da bandeja."""
 
-    LARGURA, ALTURA = 560, 620
-    ID_SALVAR, ID_MINIMIZAR, ID_SAIR = 101, 102, 103
-    ID_TECLA, ID_MODO, ID_IDIOMA, ID_MODELO = 201, 202, 203, 204
+    LARGURA = 760
+    ALTURA_CHEIA = 1038  # histórico com 3 linhas
+    ALTURA_CURTA = 1002  # histórico com 2 linhas (telas baixas)
 
-    def __init__(self, estado_app, evento_mostrar=None):
+    TECLAS_UI = [f"F{i}" for i in range(1, 13)] + [
+        "CTRL_DIREITO",
+        "ALT_DIREITO",
+        "SHIFT_DIREITO",
+        "CAPS",
+        "INSERT",
+        "SCROLL",
+        "PAUSE",
+    ]
+    MODOS_UI = ["Segurar a tecla e falar", "Tocar para ligar/desligar"]
+    IDIOMAS_UI = ["pt (português)", "en (inglês)", "es (espanhol)", "auto (detectar)"]
+    NOMES_POS = {
+        "superior-esquerda": "superior esquerda",
+        "superior-centro": "superior centro",
+        "superior-direita": "superior direita",
+        "inferior-esquerda": "inferior esquerda",
+        "inferior-centro": "inferior centro",
+        "inferior-direita": "inferior direita",
+    }
+    DIAS_DIARIO = 14
+    ID_EDIT = 501
+
+    def __init__(self, estado_app, evento_mostrar=None, animacao=None):
         self.estado_app = estado_app
         self.evento_mostrar = evento_mostrar
+        self.animacao = animacao
         self._mostrar = bool(CFG.get("janela_ao_abrir", True))
+        self._pedido = False  # clique no ícone/atalho: traz a janela para a frente
         self._tid = None
 
     def iniciar(self):
         threading.Thread(target=self._rodar, daemon=True).start()
 
     def mostrar(self):
+        # Chamado pelo ícone da bandeja: mostra, restaura e traz para a frente
+        # mesmo que a janela esteja escondida, minimizada ou atrás de outra.
         self._mostrar = True
+        self._pedido = True
 
     def _rodar(self):
         try:
@@ -1225,188 +1380,1731 @@ class JanelaPrincipal:
         except Exception as e:
             aviso(f"Sem janela principal ({e}); o ditado continua na bandeja.")
 
-    def _janela(self):
-        gdi32 = ctypes.windll.gdi32
-        WM_COMMAND, WM_CLOSE, WM_DESTROY, WM_TIMER = 0x0111, 0x0010, 0x0002, 0x0113
-        WS_CHILD, WS_VISIBLE, WS_TABSTOP = 0x40000000, 0x10000000, 0x00010000
-        user32.CreateWindowExW.restype = wintypes.HWND
-        user32.DefWindowProcW.restype = ctypes.c_ssize_t
-        user32.SendMessageW.restype = ctypes.c_ssize_t
-        user32.SendMessageW.argtypes = [
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
-        ]
-        gdi32.CreateFontW.restype = wintypes.HANDLE
+    # ------------------------------------------------------------ estado
+    def _estado_ui(self):
+        """Preenche o estado da interface a partir do config e dos arquivos."""
+        self.sel = {
+            "tecla": CFG["tecla"],
+            "modo": CFG["modo"],
+            "idioma": CFG["idioma"],
+            "modelo": CFG["modelo"],
+        }
+        self.pos = CFG.get("posicao_animacao", "inferior-centro")
+        if self.pos not in POSICOES:
+            self.pos = "inferior-centro"
+        self.anim_on = bool(CFG.get("animacao", True))
+        self.hover = None
+        self.popup_aberto = None
+        self.toast = None
+        self.confirmar_ate = 0.0
+        self.hist = []
+        self.hist_scroll = 0
+        self.entradas = {}
+        self.prev = []
+        self.prev_scroll = 0
+        self.data_sel = datetime.now().date()
+        self.edit = None
+        self.edit_foco = False
+        self.edit_visivel = False
+        self.sup = None
+        self._rastreando = False
 
-        class RECT(ctypes.Structure):
-            _fields_ = [
-                ("left", ctypes.c_long),
-                ("top", ctypes.c_long),
-                ("right", ctypes.c_long),
-                ("bottom", ctypes.c_long),
-            ]
+    def _layout(self):
+        W, H = self.LARGURA, self.altura
+        L = {}
+        L["fechar"] = (W - 44, 3, 40, 34)
+        L["min_janela"] = (W - 86, 3, 40, 34)
+        L["logo"] = (22, 48, 82, 82)
+        L["info"] = (22, 142, 716, 58)
+        L["config"] = (22, 208, 716, 148)
+        for i in range(4):
+            L[f"combo{i}"] = (228, 216 + i * 32, 488, 28)
+        L["anim"] = (22, 364, 716, 136)
+        L["toggle"] = (292, 399, 62, 36)
+        L["pos"] = {}
+        for i, nome in enumerate(POSICOES):
+            linha, coluna = divmod(i, 3)
+            L["pos"][nome] = (404 + coluna * 105, 424 + linha * 35, 97, 29)
+        L["salvar"] = (22, 508, 716, 44)
+        L["limpar"] = (634, 556, 104, 26)
+        n = self.n_hist
+        L["hist"] = (22, 586, 716, n * 36)
+        y = 586 + n * 36 + 8
+        L["diario"] = (22, y, 716, 166)
+        L["data"] = (520, y + 10, 196, 28)
+        L["campo"] = (38, y + 46, 678, 72)
+        L["edit"] = (46, y + 52, 662, 60)
+        L["salvar_diario"] = (566, y + 126, 150, 28)
+        y += 166 + 8
+        L["anteriores"] = (22, y, 716, 90)
+        fy = H - 64
+        L["min"] = (22, fy, 250, 44)
+        L["sair"] = (W - 22 - 250, fy, 250, 44)
+        return L
 
-        WNDPROC = ctypes.WINFUNCTYPE(
-            ctypes.c_ssize_t,
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
-        )
+    # -------------------------------------------------------- utilidades
+    def _invalidar(self, hwnd):
+        user32.InvalidateRect(hwnd, None, False)
 
-        class WNDCLASS(ctypes.Structure):
-            _fields_ = [
-                ("style", wintypes.UINT),
-                ("lpfnWndProc", WNDPROC),
-                ("cbClsExtra", ctypes.c_int),
-                ("cbWndExtra", ctypes.c_int),
-                ("hInstance", wintypes.HINSTANCE),
-                ("hIcon", wintypes.HICON),
-                ("hCursor", wintypes.HANDLE),
-                ("hbrBackground", wintypes.HANDLE),
-                ("lpszMenuName", wintypes.LPCWSTR),
-                ("lpszClassName", wintypes.LPCWSTR),
-            ]
+    def _toast(self, texto, icone=None, dur=2.2):
+        self.toast = {"txt": texto, "ate": time.time() + dur, "icone": icone}
 
-        instancia = kernel32.GetModuleHandleW(None)
-        fonte = gdi32.CreateFontW(-16, 0, 0, 0, 400, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI")
-        fonte_titulo = gdi32.CreateFontW(
-            -26, 0, 0, 0, 700, 0, 0, 0, 0, 0, 0, 0, 0, "Segoe UI"
-        )
-        controles = {}
-        combos = {}  # id -> (hwnd, [valores])
-        visto = {"status": None, "seq": -1, "info": None, "visivel": False}
+    def _confirmando(self):
+        return time.time() < self.confirmar_ate
 
-        def enviar(hwnd, msg, wp=0, lp=0):
-            if isinstance(lp, str):
-                # O buffer precisa viver até a chamada voltar: apontar
-                # para um temporário liberado lia lixo (caixinhas com
-                # texto embaralhado na janela).
-                buf = ctypes.create_unicode_buffer(lp)
-                return user32.SendMessageW(
-                    hwnd, msg, wp, ctypes.cast(buf, ctypes.c_void_p).value
-                )
-            return user32.SendMessageW(hwnd, msg, wp, lp or 0)
+    def _recarregar_hist(self):
+        try:
+            self.hist = ler_historico(BASE)
+        except Exception:
+            self.hist = []
+        maximo = max(0, len(self.hist) - self.n_hist)
+        self.hist_scroll = min(max(0, self.hist_scroll), maximo)
+        try:
+            self._visto["hist_mtime"] = os.stat(BASE / "historico.jsonl").st_mtime_ns
+        except OSError:
+            self._visto["hist_mtime"] = 0
 
-        def criar(classe, texto, x, y, larg, alt, estilo, id_=0, pai=None):
-            hwnd = user32.CreateWindowExW(
+    def _recarregar_diario(self):
+        self.entradas = ler_diario(BASE)
+        self.prev = entradas_diario(BASE, antes_de=self.data_sel.isoformat(), limite=40)
+        self.prev_scroll = min(max(0, self.prev_scroll), max(0, len(self.prev) - 2))
+
+    def _texto_edit(self):
+        if not self.edit:
+            return ""
+        n = int(user32.GetWindowTextLengthW(self.edit))
+        if n <= 0:
+            return ""
+        buf = ctypes.create_unicode_buffer(n + 2)
+        user32.GetWindowTextW(self.edit, ctypes.cast(buf, ctypes.c_void_p), n + 2)
+        return buf.value
+
+    def _atualizar_edit(self, hwnd=None):
+        """Mostra o editor nativo quando há texto ou foco; senão deixa o
+        placeholder do desenho aparecer."""
+        if not self.edit:
+            return
+        vazio = not self._texto_edit().strip()
+        visivel = (not vazio) or self.edit_foco
+        if visivel != self.edit_visivel:
+            user32.ShowWindow(self.edit, 5 if visivel else 0)
+            self.edit_visivel = visivel
+
+    def _focar_edit(self, hwnd):
+        if not self.edit:
+            return
+        if not self.edit_visivel:
+            user32.ShowWindow(self.edit, 5)
+            self.edit_visivel = True
+        user32.SetFocus(self.edit)
+        n = int(user32.GetWindowTextLengthW(self.edit))
+        user32.SendMessageW(self.edit, 0x00B1, n, n)  # EM_SETSEL no fim
+
+    def _abrir_dia(self, hwnd, data_iso, focar_campo=False):
+        try:
+            nova = datetime.strptime(str(data_iso)[:10], "%Y-%m-%d").date()
+        except ValueError:
+            return
+        self.data_sel = nova
+        self.prev_scroll = 0
+        self._recarregar_diario()
+        texto = (self.entradas.get(nova.isoformat()) or {}).get("texto", "")
+        if self.edit:
+            user32.SetWindowTextW(self.edit, texto)
+        if focar_campo:
+            self._focar_edit(hwnd)
+        self._atualizar_edit(hwnd)
+        self._invalidar(hwnd)
+
+    # ------------------------------------------------------------ ações
+    def _para_bandeja(self, hwnd):
+        self._mostrar = False
+        user32.ShowWindow(hwnd, 0)
+        self._visto["visivel"] = False
+        # avisa pelo balão da bandeja que o Scriva continua aberto ali
+        band = HWND_BANDEJA.get("hwnd")
+        if band:
+            user32.PostMessageW(band, 0x0400 + 2, 0, 0)
+
+    def _salvar_config(self):
+        try:
+            CFG["tecla"] = self.sel["tecla"]
+            CFG["modo"] = self.sel["modo"]
+            CFG["idioma"] = self.sel["idioma"]
+            CFG["modelo"] = self.sel["modelo"]
+            CFG["animacao"] = bool(self.anim_on)
+            CFG["posicao_animacao"] = self.pos
+            salvar_config(BASE / "config.json", CFG)
+            definir_status("Pronto — configurações salvas.")
+            self._toast("Configurações salvas", 0xE73E)
+        except Exception as e:
+            definir_status("Não consegui salvar as configurações.", erro=str(e))
+
+    def _excluir_hist(self, hwnd, indice):
+        try:
+            if excluir_historico(BASE, indice):
+                self._toast("Ditado excluído", 0xE73E)
+        except Exception as e:
+            definir_status("Não consegui excluir o ditado.", erro=str(e))
+        self._recarregar_hist()
+        self._invalidar(hwnd)
+
+    def _limpar_hist(self, hwnd):
+        if not self.hist:
+            return
+        if not self._confirmando():
+            self.confirmar_ate = time.time() + 4.0
+            self._invalidar(hwnd)
+            return
+        self.confirmar_ate = 0.0
+        try:
+            limpar_historico(BASE)
+            self._toast("Histórico limpo", 0xE73E)
+        except Exception as e:
+            definir_status("Não consegui limpar o histórico.", erro=str(e))
+        self.hist_scroll = 0
+        self._recarregar_hist()
+        self._invalidar(hwnd)
+
+    def _salvar_no_diario(self, hwnd):
+        texto = self._texto_edit().strip()
+        if not texto:
+            self._toast("Escreva ou dite algo primeiro")
+            self._invalidar(hwnd)
+            return
+        try:
+            salvar_diario(BASE, self.data_sel.isoformat(), texto)
+            self._recarregar_diario()
+            self._toast("Diário salvo", 0xE73E)
+            self._invalidar(hwnd)
+        except Exception as e:
+            definir_status("Não consegui salvar no diário.", erro=str(e))
+            self._invalidar(hwnd)
+
+    def _abrir_combo(self, hwnd, i, L):
+        if i == 0:
+            itens = list(self.TECLAS_UI)
+            atual = itens.index(self.sel["tecla"]) if self.sel["tecla"] in itens else 0
+        elif i == 1:
+            itens = list(self.MODOS_UI)
+            atual = 1 if self.sel["modo"] == "alternar" else 0
+        elif i == 2:
+            itens = list(self.IDIOMAS_UI)
+            atual = next(
+                (
+                    k
+                    for k, o in enumerate(itens)
+                    if o.split(" ")[0] == self.sel["idioma"]
+                ),
                 0,
-                classe,
-                texto,
-                WS_CHILD | WS_VISIBLE | estilo,
+            )
+        else:
+            itens = [f"{nome_modelo(m)}  ·  {Path(m).name}" for m in self.modelos]
+            atual = (
+                self.modelos.index(self.sel["modelo"])
+                if self.sel["modelo"] in self.modelos
+                else 0
+            )
+        x, y, w, h = L[f"combo{i}"]
+        self.popup_aberto = i
+        try:
+            escolha = self._popup(
+                hwnd, (x, y, w, h), itens, atual, largura=w, linha_alt=30, max_vis=8
+            )
+        finally:
+            self.popup_aberto = None
+        if escolha is None:
+            self._invalidar(hwnd)
+            return
+        if i == 0:
+            self.sel["tecla"] = self.TECLAS_UI[escolha]
+        elif i == 1:
+            self.sel["modo"] = "alternar" if escolha == 1 else "segurar"
+        elif i == 2:
+            self.sel["idioma"] = self.IDIOMAS_UI[escolha].split(" ")[0]
+        else:
+            self.sel["modelo"] = self.modelos[escolha]
+        self._invalidar(hwnd)
+
+    def _abrir_data(self, hwnd, L):
+        hoje = datetime.now().date()
+        datas = [hoje - timedelta(days=k) for k in range(self.DIAS_DIARIO)]
+        if self.data_sel not in datas:
+            datas.append(self.data_sel)
+            datas.sort(reverse=True)
+        itens = [rotulo_dia(d, hoje) for d in datas]
+        atual = datas.index(self.data_sel)
+        rx, ry, rw, rh = L["data"]
+        escolha = self._popup(
+            hwnd,
+            (rx, ry, rw, rh),
+            itens,
+            atual,
+            largura=max(rw, 244),
+            linha_alt=30,
+            max_vis=8,
+        )
+        if escolha is not None:
+            self._abrir_dia(hwnd, datas[escolha].isoformat())
+
+    def _clicar(self, hwnd, x, y, L):
+        alvo = self._hit(x, y, L)
+        if alvo is None or alvo != "campo":
+            if self.edit_foco:
+                user32.SetFocus(hwnd)
+        if alvo is None:
+            return
+        if alvo in ("fechar", "min"):
+            self._para_bandeja(hwnd)
+        elif alvo == "min_janela":
+            user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE: vai para a barra de tarefas
+        elif alvo.startswith("combo") and alvo[5:].isdigit():
+            self._abrir_combo(hwnd, int(alvo[5:]), L)
+        elif alvo == "toggle":
+            self.anim_on = not self.anim_on
+            CFG["animacao"] = self.anim_on
+            if not self.anim_on and self.animacao:
+                try:
+                    self.animacao.esconder()
+                except Exception:
+                    pass
+            self._toast(
+                "Animação ligada" if self.anim_on else "Animação desligada",
+                0xE73E if self.anim_on else None,
+            )
+            self._invalidar(hwnd)
+        elif alvo.startswith("pos:"):
+            self.pos = alvo[4:]
+            CFG["posicao_animacao"] = self.pos
+            self._invalidar(hwnd)
+        elif alvo == "salvar":
+            self._salvar_config()
+            self._invalidar(hwnd)
+        elif alvo == "limpar":
+            self._limpar_hist(hwnd)
+        elif alvo.startswith("hist_del:"):
+            self._excluir_hist(hwnd, int(alvo.split(":")[1]))
+        elif alvo.startswith("hist_row:"):
+            idx = int(alvo.split(":")[1])
+            if 0 <= idx < len(self.hist):
+                escrever_clipboard(self.hist[idx].get("texto", ""))
+                self._toast("Ditado copiado", 0xE73E)
+                self._invalidar(hwnd)
+        elif alvo == "data":
+            self._abrir_data(hwnd, L)
+        elif alvo == "campo":
+            self._focar_edit(hwnd)
+            self._invalidar(hwnd)
+        elif alvo == "salvar_diario":
+            self._salvar_no_diario(hwnd)
+        elif alvo.startswith("anterior:"):
+            self._abrir_dia(hwnd, alvo.split(":", 1)[1])
+        elif alvo == "sair":
+            self.estado_app["sair"] = True
+            user32.ShowWindow(hwnd, 0)
+            user32.PostQuitMessage(0)
+
+    def _hit(self, x, y, L):
+        for chave in (
+            "fechar",
+            "min_janela",
+            "toggle",
+            "salvar",
+            "min",
+            "sair",
+            "data",
+            "salvar_diario",
+            "campo",
+        ):
+            if _dentro(L[chave], x, y):
+                return chave
+        for nome in POSICOES:
+            if _dentro(L["pos"][nome], x, y):
+                return "pos:" + nome
+        for i in range(4):
+            if _dentro(L[f"combo{i}"], x, y):
+                return f"combo{i}"
+        total = len(self.hist)
+        if total and _dentro(L["limpar"], x, y):
+            return "limpar"
+        hx, hy, hw, hh = L["hist"]
+        if total and _dentro((hx, hy, hw, hh), x, y):
+            linha = int((y - hy) // 36)
+            pos = self.hist_scroll + linha
+            if 0 <= linha < self.n_hist and pos < total:
+                idx = total - 1 - pos
+                if _dentro((hx + hw - 42, hy + linha * 36 + 3, 32, 30), x, y):
+                    return f"hist_del:{idx}"
+                return f"hist_row:{idx}"
+        ax, ay, aw, ah = L["anteriores"]
+        if self.prev and _dentro((ax, ay + 5, aw, min(2, len(self.prev)) * 40), x, y):
+            linha = int((y - (ay + 5)) // 40)
+            k = self.prev_scroll + linha
+            if 0 <= linha < 2 and 0 <= k < len(self.prev):
+                return f"anterior:{self.prev[k][0]}"
+        return None
+
+    # ------------------------------------------------------------ pintura
+    def _status(self):
+        bruto = (ESTADO.get("status") or "Pronto.").strip()
+        base = bruto.split("\n")[0].strip()
+        erro = (ESTADO.get("erro") or "").strip()
+        low = base.lower()
+        if low.startswith("gravando reunião"):
+            return "Gravando reunião…", UI.CHAMPANHE_CLARO, "gravando"
+        if low.startswith("gravando"):
+            return "Gravando…", UI.CHAMPANHE_CLARO, "gravando"
+        if low.startswith("transcrevendo"):
+            return "Transcrevendo…", UI.AMBAR, "transcrevendo"
+        if "não consegui" in low or erro:
+            return base.rstrip("."), UI.TERRA, "erro"
+        if low.startswith("pronto"):
+            extra = base[6:].strip(" .—–-")
+            return ("Pronto · " + extra if extra else "Pronto"), UI.VERDE, "pronto"
+        return base.rstrip("."), UI.VERDE, "pronto"
+
+    def _texto_instrucao(self):
+        tecla = self.sel["tecla"]
+        if self.sel["modo"] == "alternar":
+            l1 = f"Toque {tecla} para começar, toque de novo para colar."
+        else:
+            l1 = f"Segure {tecla}, fale e solte para colar."
+        l2 = f"Reunião: {CFG['tecla_reuniao']}  ·  Ctrl+Alt+V recoloca o último ditado."
+        return l1, l2
+
+    def _estado_diario(self):
+        texto = self._texto_edit().strip()
+        salvo = (
+            (self.entradas.get(self.data_sel.isoformat()) or {}).get("texto") or ""
+        ).strip()
+        if texto and texto == salvo:
+            return "Salvo", UI.VERDE, 0xE73E
+        if texto and texto != salvo:
+            return "Não salvo", UI.CHAMPANHE, None
+        return "", UI.SUAVE, None
+
+    def _cartao(self, s, x, y, w, h, raio=12, forte=False):
+        s.retangulo(
+            x,
+            y,
+            w,
+            h,
+            r=raio,
+            fill=(255, 246, 232, 25 if forte else 20),
+            fill2=(255, 246, 232, 10 if forte else 7),
+            angulo=90,
+            borda=(217, 184, 120, 84 if forte else 62),
+            bw=1.0,
+        )
+        s.linha(x + 14, y + 1.0, x + w - 14, y + 1.0, (255, 240, 215, 26), 1.0, False)
+
+    def _barras(self, s, cx, cy, cor, alturas, larg=2.4, esp=2.4):
+        n = len(alturas)
+        total = n * larg + (n - 1) * esp
+        x0 = cx - total / 2.0 + larg / 2.0
+        for i, a in enumerate(alturas):
+            bx = x0 + i * (larg + esp)
+            s.linha(bx, cy - a / 2.0, bx, cy + a / 2.0, cor, larg)
+
+    def _bandeira(self, s, x, y, idioma):
+        w, h = 18, 11
+        if idioma == "pt":
+            s.retangulo(x, y, w, h, r=2.5, fill=(1, 150, 64))
+            cx, cy_ = x + w / 2.0, y + h / 2.0
+            s.poligono(
+                [(cx, cy_ - 4.4), (cx + 6.4, cy_), (cx, cy_ + 4.4), (cx - 6.4, cy_)],
+                fill=(255, 205, 0),
+            )
+            s.circulo(cx, cy_, 2.0, fill=(20, 52, 130))
+        elif idioma == "en":
+            s.retangulo(x, y, w, h, r=2.5, fill=(245, 245, 245))
+            for k in (0, 2, 4):
+                s.retangulo(x, y + 1.0 + k * 2.0, w, 1.2, fill=(190, 50, 60))
+            s.retangulo(x, y, 8.2, 6.0, r=1.2, fill=(36, 54, 120))
+        elif idioma == "es":
+            s.retangulo(x, y, w, h, r=2.5, fill=(200, 45, 50))
+            s.retangulo(x, y + 3.2, w, 4.6, fill=(245, 195, 50))
+        else:
+            s.circulo(x + w / 2.0, y + h / 2.0, 5.4, borda=(217, 184, 120, 220), bw=1.2)
+            s.linha(
+                x + w / 2.0 - 5.0,
+                y + h / 2.0,
+                x + w / 2.0 + 5.0,
+                y + h / 2.0,
+                (217, 184, 120, 220),
+                1.0,
+            )
+            s.linha(
+                x + w / 2.0,
+                y + h / 2.0 - 5.2,
+                x + w / 2.0,
+                y + h / 2.0 + 5.2,
+                (217, 184, 120, 220),
+                1.0,
+            )
+            s.retangulo(
+                x + w / 2.0 - 2.6,
+                y + h / 2.0 - 5.2,
+                5.2,
+                10.4,
+                r=2.6,
+                borda=(217, 184, 120, 200),
+                bw=1.0,
+            )
+
+    def _encurtar(self, s, texto, tw, face, tam, peso, linhas=2):
+        texto = " ".join(str(texto or "").split())
+        if not texto:
+            return ""
+        h1, _ = s.medir_bloco("Ág", tw, face, tam, peso)
+        h, _ = s.medir_bloco(texto, tw, face, tam, peso)
+        if h <= h1 * linhas + 1:
+            return texto
+        lo, hi = 0, len(texto)
+        while lo < hi:
+            meio = (lo + hi + 1) // 2
+            h, _ = s.medir_bloco(texto[:meio].rstrip() + "…", tw, face, tam, peso)
+            if h <= h1 * linhas + 1:
+                lo = meio
+            else:
+                hi = meio - 1
+        return texto[:lo].rstrip(" ,.;:") + "…"
+
+    def _p_combo(self, s, i, r):
+        x, y, w, h = r
+        hov = self.hover == f"combo{i}" or self.popup_aberto == i
+        s.retangulo(
+            x,
+            y,
+            w,
+            h,
+            r=9,
+            fill=(38, 34, 28, 255) if hov else (12, 11, 12, 235),
+            borda=(228, 200, 142, 175) if hov else (217, 184, 120, 74),
+            bw=1.0,
+        )
+        tx = x + 12
+        if i == 0:
+            txt = self.sel["tecla"]
+        elif i == 1:
+            txt = (
+                "Tocar para ligar/desligar"
+                if self.sel["modo"] == "alternar"
+                else "Segurar a tecla e falar"
+            )
+        elif i == 2:
+            idi = self.sel["idioma"]
+            self._bandeira(s, tx, y + h / 2.0 - 5.5, idi)
+            tx += 27
+            txt = next(
+                (o for o in self.IDIOMAS_UI if o.split(" ")[0] == idi),
+                self.IDIOMAS_UI[0],
+            )
+        else:
+            txt = nome_modelo(self.sel["modelo"])
+        s.texto(txt, tx, y, x + w - 36 - tx, h, "Segoe UI", 13.5, (238, 231, 219))
+        s.icone(
+            0xE70D,
+            x + w - 19,
+            y + h / 2.0,
+            9.5,
+            UI.CHAMPANHE_CLARO if hov else UI.SUAVE,
+        )
+
+    def _p_toggle(self, s, x, y):
+        hov = self.hover == "toggle"
+        w, h = 44, 24
+        if self.anim_on:
+            halos = [(4, (217, 184, 120, 34 if hov else 22))]
+            s.retangulo(
                 x,
                 y,
+                w,
+                h,
+                r=12,
+                fill=(246, 222, 168),
+                fill2=(170, 132, 74),
+                angulo=90,
+                borda=(255, 240, 208, 180),
+                bw=1.0,
+                halos=halos,
+            )
+            s.circulo(
+                x + w - 12,
+                y + h / 2.0,
+                8.6,
+                fill=(255, 249, 238),
+                halos=[(1.4, (50, 32, 6, 70))],
+            )
+        else:
+            s.retangulo(
+                x,
+                y,
+                w,
+                h,
+                r=12,
+                fill=(255, 246, 232, 22 if hov else 12),
+                borda=(228, 200, 142, 140 if hov else 74),
+                bw=1.0,
+            )
+            s.circulo(x + 12, y + h / 2.0, 8.6, fill=(152, 144, 132))
+
+    def _p_btn_limpar(self, s, r, ativo):
+        x, y, w, h = r
+        hov = self.hover == "limpar" and ativo
+        if not ativo:
+            s.retangulo(
+                x, y, w, h, r=8, fill=(255, 244, 226, 7), borda=(217, 184, 120, 40)
+            )
+            s.texto(
+                "Limpar tudo",
+                x,
+                y,
+                w,
+                h,
+                "Segoe UI",
+                11.5,
+                (112, 104, 94),
+                flags=UI.DT_CEN,
+            )
+            return
+        if self._confirmando():
+            s.retangulo(
+                x, y, w, h, r=8, fill=(226, 128, 107, 56), borda=(240, 164, 142, 180)
+            )
+            s.texto(
+                "Confirmar?",
+                x,
+                y,
+                w,
+                h,
+                "Segoe UI",
+                12,
+                (255, 210, 196),
+                600,
+                flags=UI.DT_CEN,
+            )
+            return
+        s.retangulo(
+            x,
+            y,
+            w,
+            h,
+            r=8,
+            fill=(226, 128, 107, 26 if hov else 8),
+            borda=(226, 128, 107, 170 if hov else 60),
+        )
+        tw = s.largura_texto("Limpar tudo", "Segoe UI", 12)
+        ix = x + (w - (11 + 6 + tw)) / 2.0
+        s.icone(0xE74D, ix + 5.5, y + h / 2.0, 10.5, UI.TERRA_CLARO)
+        s.texto(
+            "Limpar tudo",
+            ix + 17,
+            y,
+            tw + 8,
+            h,
+            "Segoe UI",
+            12,
+            (255, 208, 192) if hov else (216, 162, 146),
+        )
+
+    def _p_linha_hist(self, s, idx, e, x, y, w, linha):
+        ry = y + linha * 36
+        if linha > 0:
+            s.linha(x + 14, ry, x + w - 14, ry, (255, 244, 226, 16), 1.0, False)
+        if self.hover == f"hist_row:{idx}":
+            s.retangulo(x + 5, ry + 2, w - 10, 32, r=9, fill=(255, 244, 226, 15))
+        s.icone(0xE823, x + 24, ry + 18, 11.5, (217, 184, 120, 175))
+        quando = (e.get("quando") or "")[:16].replace("T", " ")
+        s.texto(quando, x + 36, ry, 122, 36, "Consolas", 11.5, (187, 178, 163))
+        tx, tw = x + 156, w - 156 - 48
+        texto = self._encurtar(s, e.get("texto") or "", tw, "Segoe UI", 12, 400, 2)
+        if texto:
+            h_txt, _ = s.medir_bloco(texto, tw, "Segoe UI", 12, 400)
+            h1, _ = s.medir_bloco("Ág", tw, "Segoe UI", 12, 400)
+            if h_txt <= h1 + 2:
+                s.texto(
+                    texto,
+                    tx,
+                    ry,
+                    tw,
+                    36,
+                    "Segoe UI",
+                    12,
+                    (228, 221, 208),
+                    flags=UI.DT_ESQ | UI.DT_PONTA,
+                )
+            else:
+                s.texto(
+                    texto,
+                    tx,
+                    ry + 2,
+                    tw,
+                    32,
+                    "Segoe UI",
+                    12,
+                    (228, 221, 208),
+                    flags=UI.DT_QUEBRA,
+                )
+        bx, by, bw_, bh_ = x + w - 40, ry + 5, 26, 26
+        hov_del = self.hover == f"hist_del:{idx}"
+        if hov_del:
+            s.retangulo(
+                bx,
+                by,
+                bw_,
+                bh_,
+                r=8,
+                fill=(226, 128, 107, 52),
+                borda=(240, 164, 142, 165),
+            )
+        s.icone(
+            0xE74D,
+            bx + bw_ / 2.0,
+            by + bh_ / 2.0,
+            12.5,
+            UI.TERRA_CLARO if hov_del else (162, 152, 136),
+        )
+
+    def _p_botao_rodape(
+        self,
+        s,
+        r,
+        chave,
+        glyph,
+        texto,
+        cor_txt,
+        cor_hover,
+        borda_hover,
+        fundo_hover,
+        tam_icone=15,
+    ):
+        x, y, w, h = r
+        hov = self.hover == chave
+        s.retangulo(
+            x,
+            y,
+            w,
+            h,
+            r=11,
+            fill=fundo_hover if hov else (255, 244, 226, 10),
+            borda=borda_hover if hov else (217, 184, 120, 60),
+            bw=1.0,
+        )
+        tw = s.largura_texto(texto, "Segoe UI", 14)
+        ix = x + (w - (tam_icone + 10 + tw)) / 2.0
+        s.icone(
+            glyph,
+            ix + tam_icone / 2.0,
+            y + h / 2.0,
+            tam_icone,
+            cor_hover if hov else cor_txt,
+        )
+        s.texto(
+            texto,
+            ix + tam_icone + 10,
+            y,
+            tw + 8,
+            h,
+            "Segoe UI",
+            14,
+            cor_hover if hov else cor_txt,
+        )
+
+    def _paint(self, s, L):
+        W, H = self.LARGURA, self.altura
+        t = time.time()
+        # ---- fundo: preto profundo com leve calor champanhe no topo
+        s.retangulo(0, 0, W, H, fill=(13, 11, 10), fill2=(6, 6, 7), angulo=90, r=10)
+        s.retangulo(
+            0,
+            0,
+            W,
+            290,
+            fill=(217, 184, 120, 16),
+            fill2=(217, 184, 120, 0),
+            angulo=90,
+            r=10,
+        )
+        s.retangulo(
+            0,
+            H - 200,
+            W,
+            200,
+            fill=(217, 184, 120, 0),
+            fill2=(217, 184, 120, 9),
+            angulo=90,
+        )
+
+        # ---- barra de título
+        s.imagem("logo", self.logo_path, 13, 10, 20, 20, raio=5)
+        s.texto(
+            "Scriva — ditado por voz", 40, 0, 360, 40, "Segoe UI", 12.5, (200, 191, 177)
+        )
+        for chave, glyph, fechar in (
+            ("min_janela", 0xE921, False),
+            ("fechar", 0xE8BB, True),
+        ):
+            x, y, w, h = L[chave]
+            hov = self.hover == chave
+            if hov:
+                s.retangulo(
+                    x + 2,
+                    y + 1,
+                    w - 4,
+                    h - 2,
+                    r=8,
+                    fill=(122, 48, 36) if fechar else (255, 245, 230, 26),
+                )
+            s.icone(
+                glyph,
+                x + w / 2.0,
+                y + h / 2.0,
+                9.5,
+                UI.MARFIM if hov else (158, 150, 136),
+            )
+
+        # ---- cabeçalho: logo, título e status
+        lx, ly, lw, lh = L["logo"]
+        s.retangulo(
+            lx - 3, ly - 3, lw + 6, lh + 6, r=18, halos=[(3, (217, 184, 120, 24))]
+        )
+        s.imagem("logo", self.logo_path, lx, ly, lw, lh, raio=15)
+        s.retangulo(lx, ly, lw, lh, r=15, borda=(228, 198, 140, 195), bw=1.3)
+        s.texto("Scriva — ditado por voz", 120, 49, 600, 42, "Georgia", 30, UI.MARFIM)
+        st_txt, st_cor, st_tipo = self._status()
+        pulso = 0.5 + 0.5 * math.sin(t * 5.2)
+        cy = 111
+        if st_tipo in ("gravando", "transcrevendo"):
+            s.circulo(
+                129,
+                cy,
+                7.6 + 1.4 * pulso,
+                fill=(st_cor[0], st_cor[1], st_cor[2], int(30 + 34 * pulso)),
+            )
+            s.circulo(
+                129,
+                cy,
+                5.6,
+                fill=(st_cor[0], st_cor[1], st_cor[2], int(70 + 40 * pulso)),
+            )
+        s.circulo(
+            129,
+            cy,
+            4.1,
+            fill=st_cor,
+            halos=[(2.6, (st_cor[0], st_cor[1], st_cor[2], 36))],
+        )
+        s.texto(st_txt, 142, 99, 570, 24, "Segoe UI", 15, (228, 221, 209))
+        if ESTADO.get("erro"):
+            s.texto(
+                ESTADO["erro"],
+                142,
+                122,
+                576,
+                16,
+                "Segoe UI",
+                11.5,
+                UI.TERRA_CLARO,
+                flags=UI.DT_TOPO | UI.DT_PONTA,
+            )
+
+        # ---- instrução (F2 / F10 / Ctrl+Alt+V)
+        x, y, w, h = L["info"]
+        self._cartao(s, x, y, w, h)
+        s.circulo(
+            x + 30,
+            y + h / 2.0,
+            16,
+            fill=(217, 184, 120, 28),
+            borda=(228, 198, 140, 96),
+            bw=1.0,
+        )
+        s.icone(0xE720, x + 30, y + h / 2.0, 15, UI.CHAMPANHE_CLARO)
+        t1, t2 = self._texto_instrucao()
+        s.texto(t1, x + 62, y + 8, w - 80, 22, "Segoe UI", 14.5, (240, 233, 221))
+        s.texto(t2, x + 62, y + 30, w - 80, 20, "Segoe UI", 13, UI.SUAVE)
+
+        # ---- configurações
+        x, y, w, h = L["config"]
+        self._cartao(s, x, y, w, h)
+        for i, rotulo in enumerate(
+            ("Tecla de ditado:", "Modo:", "Idioma:", "Modelo de voz:")
+        ):
+            cx, cy_, cw, ch = L[f"combo{i}"]
+            s.texto(rotulo, x + 18, cy_, 192, ch, "Segoe UI", 14, (203, 194, 180))
+            self._p_combo(s, i, L[f"combo{i}"])
+
+        # ---- animação de gravação
+        x, y, w, h = L["anim"]
+        self._cartao(s, x, y, w, h)
+        s.retangulo(
+            x + 16,
+            y + 11,
+            28,
+            28,
+            r=8,
+            fill=(217, 184, 120, 28),
+            borda=(228, 198, 140, 92),
+        )
+        self._barras(s, x + 30, y + 25, UI.CHAMPANHE_CLARO, (6, 11, 15, 9, 5), 2.2, 2.0)
+        s.texto(
+            "Animação de gravação", x + 54, y + 11, 300, 28, "Georgia", 17.5, UI.MARFIM
+        )
+        s.linha(388, y + 12, 388, y + h - 14, (217, 184, 120, 44), 1.0, False)
+        s.texto(
+            "Mostrar animação", 38, 404, 250, 24, "Segoe UI", 14.5, (240, 233, 221), 600
+        )
+        self._p_toggle(s, 302, 405)
+        s.texto(
+            "Desligue para remover a animação da tela",
+            38,
+            y + 66,
+            236,
+            40,
+            "Segoe UI",
+            12.5,
+            UI.SUAVE,
+            flags=UI.DT_QUEBRA,
+        )
+        s.texto("Posição na tela", 404, 400, 240, 20, "Segoe UI", 13.5, (198, 189, 174))
+        for nome in POSICOES:
+            rx, ry, rw, rh = L["pos"][nome]
+            sel = nome == self.pos
+            hov = self.hover == "pos:" + nome
+            if sel:
+                s.retangulo(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    r=9,
+                    fill=(217, 184, 120, 46),
+                    fill2=(217, 184, 120, 22),
+                    angulo=90,
+                    borda=(244, 220, 166, 240),
+                    bw=1.4,
+                    halos=[(2.5, (217, 184, 120, 44))],
+                )
+                self._barras(
+                    s,
+                    rx + rw / 2.0,
+                    ry + rh / 2.0,
+                    UI.CHAMPANHE_CLARO,
+                    (4, 9, 13, 8, 5),
+                    2.2,
+                    2.2,
+                )
+            else:
+                s.retangulo(
+                    rx,
+                    ry,
+                    rw,
+                    rh,
+                    r=9,
+                    fill=(255, 244, 226, 17 if hov else 9),
+                    borda=(228, 200, 142, 136) if hov else (217, 184, 120, 56),
+                )
+                s.circulo(rx + rw / 2.0, ry + rh / 2.0, 2.6, fill=(217, 184, 120, 125))
+
+        # ---- salvar configurações
+        x, y, w, h = L["salvar"]
+        hov = self.hover == "salvar"
+        if hov:
+            paradas = [
+                (0.0, (172, 134, 80)),
+                (0.5, (250, 228, 182)),
+                (1.0, (204, 168, 112)),
+            ]
+            halos = [(7, (217, 184, 120, 24)), (4, (217, 184, 120, 30))]
+        else:
+            paradas = [
+                (0.0, (150, 116, 66)),
+                (0.5, (238, 211, 160)),
+                (1.0, (186, 150, 96)),
+            ]
+            halos = [(5, (217, 184, 120, 12)), (2, (217, 184, 120, 20))]
+        s.retangulo_grad(
+            x,
+            y,
+            w,
+            h,
+            12,
+            paradas,
+            0.0,
+            borda=(255, 240, 212, 130),
+            bw=1.0,
+            halos=halos,
+        )
+        tw = s.largura_texto("Salvar configurações", "Segoe UI", 15.5, 600)
+        ix = x + (w - (15 + 9 + tw)) / 2.0
+        s.icone(0xE73E, ix + 7.5, y + h / 2.0, 14, UI.OURO_ESCURO)
+        s.texto(
+            "Salvar configurações",
+            ix + 24,
+            y,
+            tw + 10,
+            h,
+            "Segoe UI",
+            15.5,
+            UI.OURO_ESCURO,
+            600,
+        )
+
+        # ---- últimos ditados
+        total = len(self.hist)
+        s.icone(0xE823, 32, 569, 15, UI.CHAMPANHE)
+        s.texto("Últimos ditados", 47, 556, 260, 26, "Georgia", 17.5, UI.MARFIM)
+        self._p_btn_limpar(s, L["limpar"], total > 0)
+        x, y, w, h = L["hist"]
+        s.retangulo(
+            x,
+            y,
+            w,
+            h,
+            r=12,
+            fill=(255, 247, 235, 26),
+            fill2=(255, 247, 235, 10),
+            angulo=90,
+            borda=(217, 184, 120, 70),
+        )
+        s.linha(x + 14, y + 1.0, x + w - 14, y + 1.0, (255, 240, 215, 22), 1.0, False)
+        if total == 0:
+            s.texto(
+                "Nenhum ditado ainda. Toque " + CFG["tecla"] + " e fale.",
+                x,
+                y,
+                w,
+                h,
+                "Segoe UI",
+                13,
+                (126, 118, 106),
+                flags=UI.DT_CEN,
+            )
+        else:
+            for linha in range(min(self.n_hist, total)):
+                pos = self.hist_scroll + linha
+                if pos >= total:
+                    break
+                idx = total - 1 - pos
+                self._p_linha_hist(s, idx, self.hist[idx], x, y, w, linha)
+
+        # ---- diário
+        x, y, w, h = L["diario"]
+        self._cartao(s, x, y, w, h)
+        s.retangulo(
+            x + 16,
+            y + 11,
+            28,
+            28,
+            r=8,
+            fill=(217, 184, 120, 28),
+            borda=(228, 198, 140, 90),
+        )
+        s.icone(0xE736, x + 30, y + 25, 15, UI.CHAMPANHE_CLARO)
+        s.texto("Diário", x + 54, y + 3, 160, 26, "Georgia", 17.5, UI.MARFIM)
+        s.texto(
+            "Registre como foi o seu dia",
+            x + 54,
+            y + 28,
+            200,
+            18,
+            "Segoe UI",
+            12,
+            UI.SUAVE,
+        )
+        est_txt, est_cor, est_ic = self._estado_diario()
+        if est_txt:
+            ex = x + 254
+            if est_ic:
+                s.icone(est_ic, ex, y + 37, 9.5, est_cor)
+                ex += 12
+            s.texto(est_txt, ex, y + 28, 120, 18, "Segoe UI", 12, est_cor)
+        rx, ry, rw, rh = L["data"]
+        hov = self.hover == "data"
+        s.retangulo(
+            rx,
+            ry,
+            rw,
+            rh,
+            r=9,
+            fill=(38, 34, 28, 255) if hov else (12, 11, 12, 235),
+            borda=(228, 200, 142, 175) if hov else (217, 184, 120, 74),
+        )
+        s.icone(0xE787, rx + 17, ry + rh / 2.0, 12.5, UI.CHAMPANHE_CLARO)
+        s.texto(
+            rotulo_dia(self.data_sel, datetime.now()),
+            rx + 31,
+            ry,
+            rw - 52,
+            rh,
+            "Segoe UI",
+            12.5,
+            (238, 231, 219),
+        )
+        s.icone(
+            0xE70D,
+            rx + rw - 15,
+            ry + rh / 2.0,
+            9,
+            UI.CHAMPANHE_CLARO if hov else UI.SUAVE,
+        )
+        cx, cy_, cw, ch = L["campo"]
+        s.retangulo(
+            cx,
+            cy_,
+            cw,
+            ch,
+            r=10,
+            fill=(11, 10, 9),
+            borda=(244, 220, 166, 170) if self.edit_foco else (217, 184, 120, 64),
+            bw=1.0,
+        )
+        if not self.edit_visivel:
+            s.texto(
+                "Dite ou escreva como foi o seu dia...",
+                cx + 12,
+                cy_ + 9,
+                cw - 24,
+                24,
+                "Segoe UI",
+                14,
+                (118, 110, 98),
+                flags=UI.DT_TOPO,
+            )
+        rx, ry, rw, rh = L["salvar_diario"]
+        ativo = bool(self._texto_edit().strip())
+        hov = self.hover == "salvar_diario" and ativo
+        if ativo:
+            paradas = (
+                [(0.0, (176, 138, 84)), (0.5, (248, 222, 172)), (1.0, (202, 166, 108))]
+                if hov
+                else [
+                    (0.0, (152, 118, 68)),
+                    (0.5, (238, 211, 160)),
+                    (1.0, (186, 150, 96)),
+                ]
+            )
+            s.retangulo_grad(
+                rx,
+                ry,
+                rw,
+                rh,
+                9,
+                paradas,
+                0.0,
+                borda=(255, 240, 212, 130),
+                bw=1.0,
+                halos=[(4, (217, 184, 120, 24)), (2, (217, 184, 120, 22))]
+                if hov
+                else [(3, (217, 184, 120, 14))],
+            )
+            cor_txt = UI.OURO_ESCURO
+        else:
+            s.retangulo(
+                rx, ry, rw, rh, r=9, fill=(217, 184, 120, 16), borda=(217, 184, 120, 62)
+            )
+            cor_txt = (156, 141, 116)
+        tw = s.largura_texto("Salvar no diário", "Segoe UI", 12.5, 600)
+        ix = rx + (rw - (12 + 7 + tw)) / 2.0
+        s.icone(0xE838, ix + 6, ry + rh / 2.0, 12, cor_txt)
+        s.texto(
+            "Salvar no diário", ix + 19, ry, tw + 8, rh, "Segoe UI", 12.5, cor_txt, 600
+        )
+
+        # ---- entradas anteriores do diário
+        ax, ay, aw, ah = L["anteriores"]
+        total_ant = len(self.prev)
+        if total_ant == 0:
+            s.texto(
+                "As entradas anteriores do diário aparecem aqui.",
+                ax,
+                ay,
+                aw,
+                ah - 24,
+                "Segoe UI",
+                12,
+                (112, 104, 92),
+                flags=UI.DT_CEN,
+            )
+        else:
+            vis = min(2, total_ant)
+            alt = vis * 40 + 10
+            self._cartao(s, ax, ay, aw, alt)
+            for i in range(vis):
+                k = self.prev_scroll + i
+                if k >= total_ant:
+                    break
+                data_iso, item = self.prev[k]
+                ry = ay + 5 + i * 40
+                hov = self.hover == f"anterior:{data_iso}"
+                if i > 0:
+                    s.linha(
+                        ax + 14, ry, ax + aw - 14, ry, (255, 244, 226, 16), 1.0, False
+                    )
+                if hov:
+                    s.retangulo(
+                        ax + 5, ry + 1, aw - 10, 39, r=9, fill=(255, 244, 226, 15)
+                    )
+                s.icone(0xE787, ax + 26, ry + 20, 13.5, UI.CHAMPANHE)
+                try:
+                    dia = datetime.strptime(data_iso, "%Y-%m-%d")
+                except ValueError:
+                    continue
+                s.texto(
+                    data_por_extenso(dia),
+                    ax + 46,
+                    ry + 4,
+                    460,
+                    20,
+                    "Georgia",
+                    13.5,
+                    (236, 212, 168),
+                    flags=UI.DT_TOPO,
+                )
+                resumo = " ".join((item.get("texto") or "").split())
+                s.texto(
+                    resumo,
+                    ax + 46,
+                    ry + 23,
+                    aw - 100,
+                    16,
+                    "Segoe UI",
+                    12,
+                    (172, 164, 150),
+                    flags=UI.DT_TOPO | UI.DT_PONTA,
+                )
+                s.icone(
+                    0xE76C,
+                    ax + aw - 22,
+                    ry + 20,
+                    10,
+                    UI.CHAMPANHE_CLARO if hov else UI.SUAVE,
+                )
+
+        # ---- rodapé
+        self._p_botao_rodape(
+            s,
+            L["min"],
+            "min",
+            0xE896,
+            "Minimizar para a bandeja",
+            UI.CHAMPANHE_CLARO,
+            UI.MARFIM,
+            (228, 200, 142, 150),
+            (255, 244, 226, 20),
+        )
+        self._p_botao_rodape(
+            s,
+            L["sair"],
+            "sair",
+            0xF3B1,
+            "Sair do Scriva",
+            (228, 158, 134),
+            (250, 192, 170),
+            (226, 128, 107, 160),
+            (226, 128, 107, 38),
+        )
+
+        # ---- aviso rápido (toast) no vão do rodapé
+        if self.toast:
+            txt = self.toast["txt"]
+            ic = self.toast.get("icone")
+            tw = s.largura_texto(txt, "Segoe UI", 12.5, 600)
+            wt = tw + 26 + (18 if ic else 0)
+            fy = H - 64
+            tx0 = (W - wt) / 2.0
+            ty0 = fy + 8
+            s.retangulo(
+                tx0,
+                ty0,
+                wt,
+                28,
+                r=14,
+                fill=(30, 26, 20),
+                borda=(228, 200, 142, 150),
+                bw=1.0,
+                halos=[(3, (0, 0, 0, 70))],
+            )
+            tx = tx0 + 13
+            if ic:
+                s.icone(ic, tx + 5, ty0 + 14, 10.5, UI.CHAMPANHE_CLARO)
+                tx += 18
+            s.texto(txt, tx, ty0, tw + 8, 28, "Segoe UI", 12.5, UI.MARFIM, 600)
+
+        # ---- fio dourado da moldura
+        s.retangulo(0.5, 0.5, W - 1, H - 1, r=10, borda=(217, 184, 120, 122), bw=1.0)
+
+    # ------------------------------------------------------ lista suspensa
+    def _popup(
+        self, hwnd_pai, ancora, itens, idx_atual, largura=None, linha_alt=30, max_vis=8
+    ):
+        """Lista suspensa escura com o mesmo acabamento; devolve o índice ou None."""
+        if not itens:
+            return None
+        x, y, w, h = ancora
+        larg = int(largura or max(w, 160))
+        n = len(itens)
+        vis = int(min(n, max_vis))
+        pad = 6
+        alt = vis * linha_alt + pad * 2
+        area = wintypes.RECT()
+        user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)
+        # âncora vem em coordenadas de cliente; a lista nasce em coordenadas de tela
+        rc_pai = wintypes.RECT()
+        user32.GetWindowRect(hwnd_pai, ctypes.byref(rc_pai))
+        x, y = rc_pai.left + x, rc_pai.top + y
+        px, py = int(x), int(y + h + 4)
+        if px + larg > area.right - 4:
+            px = area.right - 4 - larg
+        if px < area.left + 4:
+            px = area.left + 4
+        if py + alt > area.bottom - 4:
+            py = int(y - alt - 4)
+        if py < area.top + 4:
+            py = area.top + 4
+        est = {
+            "sel": idx_atual
+            if isinstance(idx_atual, int) and 0 <= idx_atual < n
+            else 0,
+            "topo": 0,
+            "hov": -1,
+            "fim": False,
+            "res": None,
+        }
+        est["topo"] = (
+            max(0, min(est["sel"] - vis + 1, n - vis)) if est["sel"] >= vis else 0
+        )
+        sup = UI.Superficie(larg, alt)
+        ps = PAINTSTRUCT()
+
+        def pintar():
+            sup.retangulo(
+                0,
+                0,
                 larg,
                 alt,
-                pai,
-                ctypes.c_void_p(id_),
-                instancia,
-                None,
+                fill=(24, 21, 17),
+                fill2=(16, 14, 13),
+                angulo=90,
+                r=10,
+                borda=(228, 200, 142, 160),
+                bw=1.0,
             )
-            if hwnd:
-                enviar(hwnd, 0x0030, fonte, 1)  # WM_SETFONT
-            return hwnd
-
-        def combo(id_, rotulo, y, valores, atual, pai):
-            criar("STATIC", rotulo, 24, y + 3, 150, 22, 0, pai=pai)
-            hwnd = criar(
-                "COMBOBOX",
-                "",
-                180,
-                y,
-                330,
-                200,
-                WS_TABSTOP | 0x0003 | 0x0200 | 0x0040,
-                id_,
-                pai,
-            )  # lista suspensa
-            for v in valores:
-                enviar(hwnd, 0x0143, 0, v)  # CB_ADDSTRING
-            indice = valores.index(atual) if atual in valores else 0
-            enviar(hwnd, 0x014E, indice)  # CB_SETCURSEL
-            combos[id_] = (hwnd, valores)
-            return hwnd
-
-        def valor_combo(id_):
-            hwnd, valores = combos[id_]
-            indice = enviar(hwnd, 0x0147)  # CB_GETCURSEL
-            return valores[indice] if 0 <= indice < len(valores) else valores[0]
-
-        def info_texto():
-            if CFG["modo"] == "alternar":
-                uso = f"Toque {CFG['tecla']} para começar, toque de novo para colar."
-            else:
-                uso = f"Segure {CFG['tecla']}, fale e solte para colar."
-            return (
-                f"{uso}\nReunião: {CFG['tecla_reuniao']}  •  "
-                "Ctrl+Alt+V recoloca o último ditado."
-            )
-
-        def atualizar_historico():
-            linhas = []
-            for e in buscar_historico(BASE, limite=12):
-                quando = (e.get("quando") or "")[:16].replace("T", " ")
-                linhas.append(f"[{quando}] {e.get('texto', '')}")
-            texto = "\r\n".join(linhas) or "Nenhum ditado ainda."
-            user32.SetWindowTextW(controles["historico"], texto)
-
-        def salvar():
-            try:
-                CFG["tecla"] = valor_combo(self.ID_TECLA)
-                CFG["modo"] = (
-                    "alternar"
-                    if valor_combo(self.ID_MODO).startswith("Tocar")
-                    else "segurar"
+            for i in range(vis):
+                k = est["topo"] + i
+                if k >= n:
+                    break
+                ry = pad + i * linha_alt
+                if k == est["hov"]:
+                    sup.retangulo(
+                        5, ry, larg - 10, linha_alt, r=7, fill=(217, 184, 120, 46)
+                    )
+                elif k == est["sel"]:
+                    sup.retangulo(
+                        5, ry, larg - 10, linha_alt, r=7, fill=(217, 184, 120, 24)
+                    )
+                dest = k in (est["hov"], est["sel"])
+                sup.texto(
+                    str(itens[k]),
+                    18,
+                    ry,
+                    larg - 46,
+                    linha_alt,
+                    "Segoe UI",
+                    13,
+                    UI.MARFIM if dest else UI.TEXTO,
+                    600 if k == est["sel"] else 400,
+                    flags=UI.DT_ESQ | UI.DT_PONTA,
                 )
-                CFG["idioma"] = valor_combo(self.ID_IDIOMA).split(" ")[0]
-                CFG["modelo"] = valor_combo(self.ID_MODELO)
-                salvar_config(BASE / "config.json", CFG)
-                definir_status("Pronto — configurações salvas.")
-            except Exception as e:
-                definir_status("Não consegui salvar as configurações.", erro=str(e))
+                if k == est["sel"]:
+                    sup.icone(
+                        0xE73E, larg - 22, ry + linha_alt / 2.0, 10, UI.CHAMPANHE_CLARO
+                    )
+            if n > vis:
+                sup.retangulo(
+                    larg - 9,
+                    pad + 3,
+                    3,
+                    (alt - 2 * pad - 6),
+                    r=1.5,
+                    fill=(255, 244, 226, 26),
+                )
+                h_trilho = alt - 2 * pad - 6
+                h_cursor = max(16, int(h_trilho * vis / n))
+                y_cursor = (
+                    pad + 3 + int((h_trilho - h_cursor) * est["topo"] / max(1, n - vis))
+                )
+                sup.retangulo(
+                    larg - 9, y_cursor, 3, h_cursor, r=1.5, fill=(217, 184, 120, 190)
+                )
+
+        def garantir_visivel():
+            if est["sel"] < est["topo"]:
+                est["topo"] = est["sel"]
+            elif est["sel"] >= est["topo"] + vis:
+                est["topo"] = est["sel"] - vis + 1
+            est["topo"] = max(0, min(n - vis, est["topo"]))
+
+        def proc(ph, pm, pw, pl):
+            if pm == 0x000F:  # WM_PAINT
+                hdc = user32.BeginPaint(ph, ctypes.byref(ps))
+                pintar()
+                sup.blit(hdc)
+                user32.EndPaint(ph, ctypes.byref(ps))
+                return 0
+            if pm == 0x0014:  # WM_ERASEBKGND
+                return 1
+            if pm == 0x0200:  # WM_MOUSEMOVE
+                my = ctypes.c_short((pl >> 16) & 0xFFFF).value
+                k = est["topo"] + int((my - pad) // linha_alt)
+                nv = k if (pad <= my < pad + vis * linha_alt and 0 <= k < n) else -1
+                if nv != est["hov"]:
+                    est["hov"] = nv
+                    user32.InvalidateRect(ph, None, False)
+                return 0
+            if pm == 0x0201:  # WM_LBUTTONDOWN
+                my = ctypes.c_short((pl >> 16) & 0xFFFF).value
+                k = est["topo"] + int((my - pad) // linha_alt)
+                if pad <= my < pad + vis * linha_alt and 0 <= k < n:
+                    est["res"] = k
+                    est["fim"] = True
+                return 0
+            if pm == 0x020A and n > vis:  # WM_MOUSEWHEEL
+                delta = ctypes.c_short((pw >> 16) & 0xFFFF).value
+                est["topo"] = max(
+                    0, min(n - vis, est["topo"] + (-1 if delta > 0 else 1))
+                )
+                user32.InvalidateRect(ph, None, False)
+                return 0
+            if pm == 0x0100:  # WM_KEYDOWN
+                if pw == 0x1B:  # Esc
+                    est["fim"] = True
+                elif pw == 0x28:  # ↓
+                    est["sel"] = min(n - 1, est["sel"] + 1)
+                    garantir_visivel()
+                    user32.InvalidateRect(ph, None, False)
+                elif pw == 0x26:  # ↑
+                    est["sel"] = max(0, est["sel"] - 1)
+                    garantir_visivel()
+                    user32.InvalidateRect(ph, None, False)
+                elif pw in (0x0D, 0x20):  # Enter / Espaço
+                    est["res"] = est["sel"]
+                    est["fim"] = True
+                return 0
+            if pm == 0x0006 and (pw & 0xFFFF) == 0:  # WM_ACTIVATE: perdeu foco
+                est["fim"] = True
+                return 0
+            if pm == 0x0008:  # WM_KILLFOCUS
+                est["fim"] = True
+                return 0
+            return user32.DefWindowProcW(ph, pm, pw, pl)
+
+        callback = WNDPROC_T(proc)
+        instancia = kernel32.GetModuleHandleW(None)
+        wc = WNDCLASS_T(
+            0x00020000,
+            callback,
+            0,
+            0,
+            instancia,
+            None,
+            user32.LoadCursorW(None, ctypes.c_void_p(32512)),
+            None,
+            None,
+            "ScrivaPopupLista",
+        )
+        user32.RegisterClassW(ctypes.byref(wc))
+        hp = user32.CreateWindowExW(
+            0x00000080 | 0x00000008,
+            "ScrivaPopupLista",
+            "",
+            0x80000000,
+            px,
+            py,
+            larg,
+            alt,
+            hwnd_pai,
+            None,
+            instancia,
+            None,
+        )
+        if not hp:
+            sup.fechar()
+            return None
+        try:
+            user32.SetWindowRgn(
+                hp, gdi32.CreateRoundRectRgn(0, 0, larg + 1, alt + 1, 20, 20), True
+            )
+            user32.ShowWindow(hp, 5)
+            user32.SetForegroundWindow(hp)
+            msg = wintypes.MSG()
+            while not est["fim"]:
+                r_ = user32.GetMessageW(ctypes.byref(msg), None, 0, 0)
+                if r_ <= 0:
+                    break
+                user32.TranslateMessage(ctypes.byref(msg))
+                user32.DispatchMessageW(ctypes.byref(msg))
+        finally:
+            if user32.IsWindow(hp):
+                user32.DestroyWindow(hp)
+            sup.fechar()
+            user32.SetForegroundWindow(hwnd_pai)
+            self._invalidar(hwnd_pai)
+        return est["res"]
+
+    # ------------------------------------------------------------ janela
+    def _janela(self):
+        WM_COMMAND, WM_CLOSE, WM_DESTROY, WM_TIMER = 0x0111, 0x0010, 0x0002, 0x0113
+        WM_PAINT, WM_ERASEBKGND, WM_MOUSEMOVE, WM_LBUTTONDOWN = (
+            0x000F,
+            0x0014,
+            0x0200,
+            0x0201,
+        )
+        WM_MOUSELEAVE, WM_MOUSEWHEEL, WM_SETCURSOR = 0x02A3, 0x020A, 0x0020
+        WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDBLCLK = 0x0083, 0x0084, 0x00A3
+        WM_GETMINMAXINFO, WM_SYSCOMMAND, WM_CTLCOLOREDIT = 0x0024, 0x0112, 0x0133
+        WS_CHILD, WS_VISIBLE, WS_TABSTOP = 0x40000000, 0x10000000, 0x00010000
+        _proto(user32, "GetWindowRect", wintypes.BOOL, wintypes.HWND, ctypes.c_void_p)
+        _proto(user32, "GetWindowTextLengthW", _I, wintypes.HWND)
+        _proto(user32, "IsIconic", wintypes.BOOL, wintypes.HWND)
+        _proto(user32, "IsWindow", wintypes.BOOL, wintypes.HWND)
+        _proto(user32, "SetFocus", wintypes.HWND, wintypes.HWND)
+        _proto(user32, "SetCursor", ctypes.c_void_p, ctypes.c_void_p)
+        _proto(user32, "TrackMouseEvent", wintypes.BOOL, ctypes.c_void_p)
+        _proto(user32, "DestroyWindow", wintypes.BOOL, wintypes.HWND)
+        _proto(user32, "BringWindowToTop", wintypes.BOOL, wintypes.HWND)
+        _proto(user32, "CreatePopupMenu", ctypes.c_void_p)
+        _proto(user32, "ScreenToClient", wintypes.BOOL, wintypes.HWND, ctypes.c_void_p)
+        try:
+            dwm = ctypes.WinDLL("dwmapi")
+            _proto(
+                dwm,
+                "DwmSetWindowAttribute",
+                ctypes.c_long,
+                wintypes.HWND,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            )
+        except OSError:
+            dwm = None
+
+        self._estado_ui()
+        self._visto = {
+            "status": None,
+            "seq": -1,
+            "hist_mtime": -1,
+            "visivel": False,
+            "forcar": False,
+            "pulsando": False,
+        }
+        self.logo_path = BASE / "logo" / "scriva-logo-256.png"
+
+        # altura conforme a área útil da tela (3 linhas de histórico cabem?)
+        area = wintypes.RECT()
+        user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)
+        util_h = area.bottom - area.top
+        self.n_hist = 3 if util_h >= 1046 else 2
+        self.altura = self.ALTURA_CHEIA if self.n_hist == 3 else self.ALTURA_CURTA
+
+        modelos = sorted(f"modelos/{p.name}" for p in (BASE / "modelos").glob("*.bin"))
+        if CFG["modelo"] not in modelos:
+            modelos.insert(0, CFG["modelo"])
+        self.modelos = modelos
+
+        instancia = kernel32.GetModuleHandleW(None)
+        L = self._layout()
 
         def proc(hwnd, msg, wp, lp):
+            if msg == WM_NCCALCSIZE:
+                return 0 if wp else user32.DefWindowProcW(hwnd, msg, wp, lp)
+            if msg == WM_NCHITTEST:
+                sx = ctypes.c_short(lp & 0xFFFF).value
+                sy = ctypes.c_short((lp >> 16) & 0xFFFF).value
+                rc = wintypes.RECT()
+                user32.GetWindowRect(hwnd, ctypes.byref(rc))
+                cx, cy = sx - rc.left, sy - rc.top
+                if 0 <= cy < 40:
+                    Lc = self._layout()
+                    for chave in ("fechar", "min_janela"):
+                        if _dentro(Lc[chave], cx, cy):
+                            return 1  # HTCLIENT
+                    return 2  # HTCAPTION: arrasta a janela
+                return 1
+            if msg == WM_NCLBUTTONDBLCLK:
+                return 0
+            if msg == WM_GETMINMAXINFO:
+                mmi = ctypes.cast(lp, ctypes.POINTER(MINMAXINFO)).contents
+                mmi.ptMaxTrackSize.x = mmi.ptMaxSize.x = self.LARGURA
+                mmi.ptMaxTrackSize.y = mmi.ptMaxSize.y = self.altura
+                mmi.ptMinTrackSize.x = self.LARGURA
+                mmi.ptMinTrackSize.y = self.altura
+                mmi.ptMaxPosition.x = mmi.ptMaxPosition.y = 0
+                return 0
+            if msg == WM_SYSCOMMAND and (wp & 0xFFF0) == 0xF030:  # SC_MAXIMIZE: fixa
+                return 0
+            if msg == WM_ERASEBKGND:
+                return 1
+            if msg == WM_PAINT:
+                if self.sup is None:
+                    return user32.DefWindowProcW(hwnd, msg, wp, lp)
+                ps = PAINTSTRUCT()
+                hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))
+                try:
+                    self._paint(self.sup, self._layout())
+                    self.sup.blit(hdc)
+                finally:
+                    user32.EndPaint(hwnd, ctypes.byref(ps))
+                return 0
+            if msg == WM_CTLCOLOREDIT:
+                if self.edit and lp == self.edit:
+                    gdi32.SetTextColor(wp, (214 << 16) | (226 << 8) | 233)
+                    gdi32.SetBkColor(wp, (9 << 16) | (10 << 8) | 11)
+                    return self._brush_edit
+                return user32.DefWindowProcW(hwnd, msg, wp, lp)
+            if msg == WM_MOUSEMOVE:
+                x = ctypes.c_short(lp & 0xFFFF).value
+                y = ctypes.c_short((lp >> 16) & 0xFFFF).value
+                if not self._rastreando:
+                    tme = TRACKMOUSEEVENT(
+                        ctypes.sizeof(TRACKMOUSEEVENT), 0x00000002, hwnd, 0
+                    )
+                    user32.TrackMouseEvent(ctypes.byref(tme))
+                    self._rastreando = True
+                alvo = self._hit(x, y, self._layout())
+                if alvo != self.hover:
+                    self.hover = alvo
+                    self._invalidar(hwnd)
+                return 0
+            if msg == WM_MOUSELEAVE:
+                self._rastreando = False
+                if self.hover is not None:
+                    self.hover = None
+                    self._invalidar(hwnd)
+                return 0
+            if msg == WM_LBUTTONDOWN:
+                x = ctypes.c_short(lp & 0xFFFF).value
+                y = ctypes.c_short((lp >> 16) & 0xFFFF).value
+                self._clicar(hwnd, x, y, self._layout())
+                return 0
+            if msg == WM_MOUSEWHEEL:
+                pt = wintypes.POINT(
+                    ctypes.c_short(lp & 0xFFFF).value,
+                    ctypes.c_short((lp >> 16) & 0xFFFF).value,
+                )
+                user32.ScreenToClient(hwnd, ctypes.byref(pt))
+                delta = ctypes.c_short((wp >> 16) & 0xFFFF).value
+                passo = -1 if delta > 0 else 1
+                Lc = self._layout()
+                if _dentro(Lc["hist"], pt.x, pt.y) and len(self.hist) > self.n_hist:
+                    maximo = len(self.hist) - self.n_hist
+                    novo = min(maximo, max(0, self.hist_scroll + passo))
+                    if novo != self.hist_scroll:
+                        self.hist_scroll = novo
+                        self._invalidar(hwnd)
+                elif self.prev and _dentro(
+                    (
+                        Lc["anteriores"][0],
+                        Lc["anteriores"][1],
+                        Lc["anteriores"][2],
+                        min(2, len(self.prev)) * 40 + 10,
+                    ),
+                    pt.x,
+                    pt.y,
+                ):
+                    if len(self.prev) > 2:
+                        novo = min(len(self.prev) - 2, max(0, self.prev_scroll + passo))
+                        if novo != self.prev_scroll:
+                            self.prev_scroll = novo
+                            self._invalidar(hwnd)
+                return 0
+            if msg == WM_SETCURSOR:
+                if (lp & 0xFFFF) == 1:  # HTCLIENT
+                    pt = wintypes.POINT()
+                    user32.GetCursorPos(ctypes.byref(pt))
+                    user32.ScreenToClient(hwnd, ctypes.byref(pt))
+                    alvo = self._hit(pt.x, pt.y, self._layout())
+                    if alvo is not None:
+                        user32.SetCursor(
+                            user32.LoadCursorW(None, ctypes.c_void_p(32649))
+                        )  # mãozinha
+                        return 1
+                return user32.DefWindowProcW(hwnd, msg, wp, lp)
             if msg == WM_COMMAND:
-                id_ = wp & 0xFFFF
-                if id_ == self.ID_SALVAR:
-                    salvar()
-                elif id_ == self.ID_MINIMIZAR:
-                    self._mostrar = False
-                    user32.ShowWindow(hwnd, 0)  # SW_HIDE (fica na bandeja)
-                    visto["visivel"] = False
-                elif id_ == self.ID_SAIR:
-                    self.estado_app["sair"] = True
-                    user32.PostQuitMessage(0)
+                id_, cod = wp & 0xFFFF, (wp >> 16) & 0xFFFF
+                if self.edit and (lp == self.edit or id_ == self.ID_EDIT):
+                    if cod == 0x0100:  # EN_SETFOCUS
+                        self.edit_foco = True
+                        self._invalidar(hwnd)
+                    elif cod == 0x0200:  # EN_KILLFOCUS
+                        self.edit_foco = False
+                        self._atualizar_edit(hwnd)
+                        self._invalidar(hwnd)
+                    elif cod == 0x0300:  # EN_CHANGE
+                        self._atualizar_edit(hwnd)
+                        self._invalidar(hwnd)
                 return 0
             if msg == WM_CLOSE:  # X minimiza para a bandeja, não encerra
-                self._mostrar = False
-                user32.ShowWindow(hwnd, 0)
-                visto["visivel"] = False
+                self._para_bandeja(hwnd)
                 return 0
             if msg == WM_TIMER:
                 if (
                     self.evento_mostrar
                     and kernel32.WaitForSingleObject(self.evento_mostrar, 0) == 0
                 ):
+                    # abriu o atalho de novo (ou o .bat) com o Scriva já rodando
                     self._mostrar = True
-                if self._mostrar and not visto["visivel"]:
-                    user32.ShowWindow(hwnd, 5)  # SW_SHOW
-                    user32.SetForegroundWindow(hwnd)
-                    visto["visivel"] = True
-                status = ESTADO["status"] + (
-                    f"\n{ESTADO['erro']}" if ESTADO["erro"] else ""
+                    self._pedido = True
+                if self._mostrar and (self._pedido or not self._visto["visivel"]):
+                    self._pedido = False
+                    user32.ShowWindow(hwnd, 9 if user32.IsIconic(hwnd) else 5)
+                    # SetForegroundWindow pode ser recusado se outro app está
+                    # na frente; o empurrão de z-order garante a janela visível.
+                    if not user32.SetForegroundWindow(hwnd):
+                        user32.SetWindowPos(
+                            hwnd, ctypes.c_void_p(-1), 0, 0, 0, 0, 0x0013
+                        )
+                        user32.SetWindowPos(
+                            hwnd, ctypes.c_void_p(-2), 0, 0, 0, 0, 0x0013
+                        )
+                        user32.SetForegroundWindow(hwnd)
+                    user32.BringWindowToTop(hwnd)
+                    self._visto["visivel"] = True
+                    self._invalidar(hwnd)
+                mudou = False
+                # status do app (gravando / transcrevendo / pronto / erro)
+                chave_status = (
+                    ESTADO.get("seq"),
+                    ESTADO.get("status"),
+                    ESTADO.get("erro"),
                 )
-                if status != visto["status"]:
-                    visto["status"] = status
-                    user32.SetWindowTextW(controles["status"], status)
-                if info_texto() != visto["info"]:
-                    visto["info"] = info_texto()
-                    user32.SetWindowTextW(controles["info"], visto["info"])
-                if ESTADO["seq"] != visto["seq"]:
-                    visto["seq"] = ESTADO["seq"]
-                    atualizar_historico()
+                if chave_status != self._visto["status"]:
+                    self._visto["status"] = chave_status
+                    mudou = True
+                _, _, tipo = self._status()
+                pulsando = tipo in ("gravando", "transcrevendo")
+                if pulsando:
+                    mudou = True
+                # histórico mudou no disco (novo ditado, exclusão externa)
+                try:
+                    mtime = os.stat(BASE / "historico.jsonl").st_mtime_ns
+                except OSError:
+                    mtime = 0
+                if mtime != self._visto["hist_mtime"]:
+                    self._recarregar_hist()
+                    mudou = True
+                # avisos temporários
+                agora = time.time()
+                if self.toast and agora >= self.toast["ate"]:
+                    self.toast = None
+                    mudou = True
+                if self.confirmar_ate and agora >= self.confirmar_ate:
+                    self.confirmar_ate = 0.0
+                    mudou = True
+                if mudou:
+                    self._invalidar(hwnd)
                 return 0
             if msg == WM_DESTROY:
                 user32.PostQuitMessage(0)
@@ -1414,33 +3112,35 @@ class JanelaPrincipal:
             return user32.DefWindowProcW(hwnd, msg, wp, lp)
 
         self._tid = kernel32.GetCurrentThreadId()
-        callback = WNDPROC(proc)
-        wc = WNDCLASS(
-            0,
-            callback,
+        self._proc = WNDPROC_T(proc)
+        wc = WNDCLASS_T(
+            0x0001 | 0x0002,  # CS_VREDRAW | CS_HREDRAW
+            self._proc,
             0,
             0,
             instancia,
             icone_app(32),
             user32.LoadCursorW(None, ctypes.c_void_p(32512)),
-            ctypes.c_void_p(16),  # COLOR_WINDOW+1
+            None,
             None,
             "ScrivaPrincipal",
         )
         user32.RegisterClassW(ctypes.byref(wc))
-        area = RECT()
-        user32.SystemParametersInfoW(0x0030, 0, ctypes.byref(area), 0)
-        x = area.left + max(0, (area.right - area.left - self.LARGURA) // 2)
-        y = area.top + max(0, (area.bottom - area.top - self.ALTURA) // 2)
+        w, h = self.LARGURA, self.altura
+        x = area.left + max(0, (area.right - area.left - w) // 2)
+        y = area.top + max(0, (area.bottom - area.top - h) // 2)
         hwnd = user32.CreateWindowExW(
-            0,
+            0x00040000,  # WS_EX_APPWINDOW: botão na barra de tarefas
             "ScrivaPrincipal",
             "Scriva — ditado por voz",
-            0x00CF0000,
+            0x80000000
+            | 0x00040000
+            | 0x00020000
+            | 0x02000000,  # POPUP | THICKFRAME | MINIMIZEBOX | CLIPCHILDREN
             x,
             y,
-            self.LARGURA,
-            self.ALTURA,  # WS_OVERLAPPEDWINDOW
+            w,
+            h,
             None,
             None,
             instancia,
@@ -1448,122 +3148,72 @@ class JanelaPrincipal:
         )
         if not hwnd:
             raise OSError("CreateWindowExW falhou")
+        self._hwnd = hwnd
         user32.SendMessageW(hwnd, 0x0080, 0, icone_app(16))  # WM_SETICON, ICON_SMALL
+        if dwm is not None:
+            try:  # cantos arredondados e sem faixa de foco no DWM
+                pref = ctypes.c_int(2)  # DWMWCP_ROUND
+                dwm.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), 4)
+            except Exception:
+                pass
 
-        # Logo do app (o gato) no canto superior esquerdo
-        try:
-            hbmp_logo = carregar_logo()
-            if hbmp_logo:
-                logo = criar("STATIC", "", 24, 16, 88, 88, 0x0000000E, 0, hwnd)
-                enviar(logo, 0x0172, 0, hbmp_logo)  # STM_SETIMAGE
-        except Exception:
-            pass
-
-        titulo = criar(
-            "STATIC", "Scriva — ditado por voz", 124, 16, 412, 34, 0, pai=hwnd
-        )
-        enviar(titulo, 0x0030, fonte_titulo, 1)
-        controles["status"] = criar(
-            "STATIC", ESTADO["status"], 124, 50, 412, 42, 0, pai=hwnd
-        )
-        controles["info"] = criar("STATIC", info_texto(), 124, 96, 412, 48, 0, pai=hwnd)
-        combo(
-            self.ID_TECLA,
-            "Tecla de ditado:",
-            156,
-            [f"F{i}" for i in range(1, 13)]
-            + [
-                "CTRL_DIREITO",
-                "ALT_DIREITO",
-                "SHIFT_DIREITO",
-                "CAPS",
-                "INSERT",
-                "SCROLL",
-                "PAUSE",
-            ],
-            CFG["tecla"],
-            hwnd,
-        )
-        combo(
-            self.ID_MODO,
-            "Modo:",
-            192,
-            ["Segurar a tecla e falar", "Tocar para ligar/desligar"],
-            (
-                "Tocar para ligar/desligar"
-                if CFG["modo"] == "alternar"
-                else "Segurar a tecla e falar"
-            ),
-            hwnd,
-        )
-        idiomas = ["pt (português)", "en (inglês)", "es (espanhol)", "auto (detectar)"]
-        combo(
-            self.ID_IDIOMA,
-            "Idioma:",
-            228,
-            idiomas,
-            next((i for i in idiomas if i.split(" ")[0] == CFG["idioma"]), idiomas[0]),
-            hwnd,
-        )
-        modelos = sorted(f"modelos/{p.name}" for p in (BASE / "modelos").glob("*.bin"))
-        if CFG["modelo"] not in modelos:
-            modelos.insert(0, CFG["modelo"])
-        combo(self.ID_MODELO, "Modelo de voz:", 264, modelos, CFG["modelo"], hwnd)
-        criar(
-            "BUTTON",
-            "Salvar configurações",
-            180,
-            304,
-            330,
-            34,
-            WS_TABSTOP,
-            self.ID_SALVAR,
-            hwnd,
-        )
-        criar("STATIC", "Últimos ditados:", 24, 352, 300, 22, 0, pai=hwnd)
-        controles["historico"] = criar(
+        self.sup = UI.Superficie(w, h)
+        self._brush_edit = gdi32.CreateSolidBrush((9 << 16) | (10 << 8) | 11)
+        Le = self._layout()
+        ex, ey, ew, eh = Le["edit"]
+        self.edit = user32.CreateWindowExW(
+            0,
             "EDIT",
             "",
-            24,
-            378,
-            512,
-            140,
-            0x0004 | 0x0040 | 0x0800 | 0x00200000 | 0x00800000,
-            pai=hwnd,
-        )
-        # ES_MULTILINE|ES_READONLY|WS_VSCROLL|WS_BORDER
-        criar(
-            "BUTTON",
-            "Minimizar para a bandeja",
-            24,
-            532,
-            250,
-            36,
-            WS_TABSTOP,
-            self.ID_MINIMIZAR,
+            WS_CHILD
+            | WS_TABSTOP
+            | 0x0004
+            | 0x0040
+            | 0x0100
+            | 0x1000,  # MULTILINE|AUTOVSCROLL|NOHIDESEL|WANTRETURN
+            ex,
+            ey,
+            ew,
+            eh,
             hwnd,
+            ctypes.c_void_p(self.ID_EDIT),
+            instancia,
+            None,
         )
-        criar(
-            "BUTTON",
-            "Sair do Scriva",
-            286,
-            532,
-            250,
-            36,
-            WS_TABSTOP,
-            self.ID_SAIR,
-            hwnd,
+        if self.edit:
+            fuente = gdi32.CreateFontW(
+                -15, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, "Segoe UI"
+            )
+            user32.SendMessageW(self.edit, 0x0030, fuente, 1)  # WM_SETFONT
+            user32.SendMessageW(
+                self.edit, 0x00D3, 0x0003, (4 << 16) | 4
+            )  # EM_SETMARGINS
+            user32.SendMessageW(self.edit, 0x00C5, 4000, 0)  # EM_SETLIMITTEXT
+
+        self._recarregar_hist()
+        self._recarregar_diario()
+        texto_hoje = (self.entradas.get(self.data_sel.isoformat()) or {}).get(
+            "texto", ""
         )
-        atualizar_historico()
-        user32.SetTimer(hwnd, 1, 400, None)
+        if self.edit and texto_hoje:
+            user32.SetWindowTextW(self.edit, texto_hoje)
+        self._atualizar_edit(hwnd)
+
+        user32.SetTimer(hwnd, 1, 200, None)
         if self._mostrar:
             user32.ShowWindow(hwnd, 5)
             user32.SetForegroundWindow(hwnd)
-            visto["visivel"] = True
+            self._visto["visivel"] = True
         msg = wintypes.MSG()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             user32.TranslateMessage(ctypes.byref(msg))
             user32.DispatchMessageW(ctypes.byref(msg))
+        try:
+            if self.sup is not None:
+                self.sup.fechar()
+            gdi32.DeleteObject(self._brush_edit)
+        except Exception:
+            pass
 
 
 # ----------------------------------------------------------------- transcrever
@@ -1731,12 +3381,25 @@ def rodar_app():
     if CFG["api_local"]:
         threading.Thread(target=api_local, daemon=True).start()
     estado = {"sair": False}
-    janela = JanelaPrincipal(estado, evento_mostrar)
+    animacao = None
+    try:
+        animacao = Animacao()
+        animacao.iniciar()
+    except Exception as e:
+        aviso(f"Sem animação de gravação ({e}); o ditado continua.")
+    janela = JanelaPrincipal(estado, evento_mostrar, animacao)
     janela.iniciar()
     threading.Thread(target=bandeja, args=(estado, janela), daemon=True).start()
-    animacao = Animacao() if CFG.get("animacao", True) else None
-    if animacao:
-        animacao.iniciar()
+
+    def anim_mostrar(texto, gravador=None):
+        # "Mostrar animação" desligado => a pílula nunca aparece na tela
+        if animacao and CFG.get("animacao", True):
+            animacao.mostrar(texto, gravador)
+
+    def anim_esconder():
+        if animacao:
+            animacao.esconder()
+
     vk = vk_reuniao = None  # lidos do CFG a cada volta (janela pode trocar)
     gravador = Gravador(CFG["max_segundos"])
     reuniao = Gravador(4 * 3600)
@@ -1775,14 +3438,13 @@ def rodar_app():
                 reuniao.iniciar()
                 _som()
                 definir_status("Gravando reunião…")
-                if animacao:
-                    animacao.mostrar("Gravando reunião…", reuniao)
+                anim_mostrar("Gravando reunião…", reuniao)
                 aviso("Gravando reunião… toque de novo para parar.")
             else:
                 gravando_reuniao = False
                 definir_status("Pronto.")
-                if animacao and not gravando:
-                    animacao.esconder()
+                if not gravando:
+                    anim_esconder()
                 pcm = reuniao.parar()
                 threading.Thread(
                     target=_salvar_reuniao, args=(pcm,), daemon=True
@@ -1807,31 +3469,27 @@ def rodar_app():
             gravador.iniciar()
             _som()
             definir_status("Gravando…")
-            if animacao:
-                animacao.mostrar("Gravando…", gravador)
+            anim_mostrar("Gravando…", gravador)
         elif parar:
             gravando = False
             pcm = gravador.parar()
             if len(pcm) >= TAXA // 2:
                 aviso("Transcrevendo…")
                 definir_status("Transcrevendo…")
-                if animacao:
-                    animacao.mostrar("Transcrevendo…")
+                anim_mostrar("Transcrevendo…")
                 try:
                     entregar(transcrever_pcm(pcm), app, time.time() - inicio)
                 finally:
-                    if animacao:
-                        if gravando_reuniao:
-                            animacao.mostrar("Gravando reunião…", reuniao)
-                        else:
-                            animacao.esconder()
+                    if gravando_reuniao:
+                        anim_mostrar("Gravando reunião…", reuniao)
+                    else:
+                        anim_esconder()
             else:
                 definir_status("Gravando reunião…" if gravando_reuniao else "Pronto.")
-                if animacao:
-                    if gravando_reuniao:
-                        animacao.mostrar("Gravando reunião…", reuniao)
-                    else:
-                        animacao.esconder()
+                if gravando_reuniao:
+                    anim_mostrar("Gravando reunião…", reuniao)
+                else:
+                    anim_esconder()
         anterior[vk] = apertada
         time.sleep(0.03)
     if animacao:

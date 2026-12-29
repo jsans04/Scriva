@@ -1,0 +1,33 @@
+[PASSOU] Janela nova abre em 760x1038 com o layout completo — 760x1038 em (580,5)
+[PASSOU] Clicar no combo Idioma abre a lista suspensa escura
+[PASSOU] Lista suspensa fecha ao escolher (mouse e teclado)
+[PASSOU] Clicar no campo do Diário abre o editor para digitar/ditar
+[PASSOU] Salvar no diário grava a entrada de hoje em diario.json — 'Hoje ditei o diário pelo Scriva e ficou guardado.'
+[PASSOU] Botão de data abre o seletor com os últimos dias
+[PASSOU] Escolher Ontem no seletor carrega a entrada de 28 de dezembro — 'Hoje foi um dia produtivo. Consegui '
+[PASSOU] Clicar numa entrada anterior abre o dia dela no editor — 'Sábado tranquilo em família, a'
+[PASSOU] Voltar para Hoje recarrega a entrada de hoje no editor — 'Hoje ditei o diário pelo Scriva e fi'
+[PASSOU] Lixeira do 1º item exclui só aquele ditado do histórico — 4 -> 3 entradas; ficou: ['E como ficou totalment', 'O telefone dele queimo', 'Disponha, ele já está ']
+[PASSOU] 1º clique em Limpar tudo só pede confirmação
+[PASSOU] 2º clique em Limpar tudo apaga o histórico
+[PASSOU] F2 grava e a pílula aparece em superior-esquerda (24,24) — rect=(24, 24, 176, 36)
+[PASSOU] Trocar para inferior-direita move a pílula de verdade com ela visível — rect=(1720, 988, 176, 36)
+[PASSOU] Trocar para superior-centro move a pílula para o topo central — rect=(872, 24, 176, 36)
+[PASSOU] Soltar o F2 transcreve e registra o novo ditado no histórico — 'Teste de voz do Scriva.'
+[PASSOU] Com Mostrar animação desligada, a pílula NÃO aparece no F2
+[PASSOU] Mesmo sem animação, o F2 grava e transcreve normalmente — 2 ditados
+[PASSOU] A pílula continua invisível depois de parar (animação segue desligada)
+[PASSOU] Salvar configurações persiste animação desligada e posição em config.json — animacao=False posicao=inferior-centro
+[PASSOU] Ao reabrir, o Diário de hoje volta preenchido com a entrada salva — 'Hoje ditei o diário pelo Scriva e ficou '
+[PASSOU] Ao reabrir, config.json mantém animação desligada e posição inferior-centro
+[PASSOU] Depois de reabrir, a animação continua desligada no F2 (preferência persistiu)
+[PASSOU] Depois de reabrir, F2 segue ditando e gravando no histórico
+[PASSOU] Janela oculta da bandeja existe (ícone do gato perto do relógio)
+[PASSOU] X manda para a bandeja (a janela some, o app continua rodando)
+[PASSOU] Clique no ícone da bandeja reabre a janela principal (X -> bandeja -> volta)
+[PASSOU] Botão — minimiza para a barra de tarefas
+[PASSOU] Com a janela minimizada, o ícone da bandeja restaura a janela
+[PASSOU] Abrir o atalho de novo (2ª instância) traz a janela de volta
+[PASSOU] Botão Sair do Scriva encerra o aplicativo de verdade — código=0
+
+TUDO PASSOU

@@ -50,14 +50,34 @@ atalho da área de trabalho e no topo da janela do aplicativo.
 
 ## Como usar
 
-1. Clique no atalho **Scriva**: abre a **janela do Scriva**, com o
-   logo do gato, o estado (pronto/gravando), as configurações (tecla,
-   modo, idioma, modelo — mude e clique em **Salvar configurações**) e
-   os últimos ditados. Fechar a janela (X) só minimiza para perto do
-   relógio; clique no ícone do gato lá para reabrir, botão direito nele
-   (ou **Sair do Scriva** na janela) para encerrar de verdade. Se o
-   Scriva já estiver aberto, clicar no atalho de novo só traz a janela
-   de volta.
+1. Clique no atalho **Scriva**: abre a **janela do Scriva** — preta
+   profunda, com cartões em vidro escuro, fios e acentos dourado
+   champanhe. No topo ficam o logo do gato, o título e o estado
+   (Pronto / Gravando…); abaixo, a instrução da tecla, as configurações
+   (tecla, modo, idioma, modelo — mude e clique em **Salvar
+   configurações**), o cartão **Animação de gravação**, os **Últimos
+   ditados**, o **Diário** e o rodapé. Fechar a janela (X) só minimiza
+   para perto do relógio; clique no ícone do gato lá para reabrir, botão
+   direito nele (ou **Sair do Scriva** na janela) para encerrar de
+   verdade. Se o Scriva já estiver aberto, clicar no atalho de novo só
+   traz a janela de volta.
+   - **Animação de gravação:** o interruptor **Mostrar animação**
+     desligado remove a pílula da tela de vez (ela não aparece nem
+     durante a gravação). O seletor **Posição na tela** tem 6 posições
+     (superior/inferior × esquerda/centro/direita) e move a pílula de
+     verdade, na hora. As duas preferências ficam salvas em
+     `config.json` ao clicar em **Salvar configurações**.
+   - **Últimos ditados:** cada linha tem a lixeira para excluir só aquele
+     ditado; **Limpar tudo** pede confirmação (vira "Confirmar?") antes
+     de apagar o histórico. Clique numa linha para copiar o texto;
+     passe o mouse por cima e use a roda para ver os mais antigos.
+   - **Diário:** escolha o dia no botão de data (Hoje, Ontem, …), dite
+     (F2 com o cursor no campo) ou escreva como foi o seu dia e clique
+     em **Salvar no diário**. As entradas ficam em `diario.json` na
+     pasta do Scriva; as anteriores aparecem logo abaixo — clique numa
+     para abrir e editar aquele dia.
+   - **Rodapé:** **Minimizar para a bandeja** esconde a janela (o
+     ícone continua junto ao relógio) e **Sair do Scriva** encerra.
 2. Clique onde quer o texto (WhatsApp, Word, navegador…).
 3. **Segure F9, fale, solte.** O texto cola sozinho. Enquanto grava,
    aparece uma pílula animada no topo da tela
@@ -135,6 +155,9 @@ veio na pasta instalada):
   Teste sem ditar: `scriva-cli testar "oi scriva" --app notepad.exe`
 - `"animacao"`: `true` (padrão) mostra a pílula "Gravando…" na
   tela; `false` desliga (fica só o som e o ícone perto do relógio).
+- `"posicao_animacao"`: onde a pílula aparece — `"superior-esquerda"`,
+  `"superior-centro"`, `"superior-direita"`, `"inferior-esquerda"`,
+  `"inferior-centro"` (padrão) ou `"inferior-direita"`.
 - `"historico_dias"`: 7 (padrão), 0 = para sempre, -1 = não guardar.
 - `"colar_automatico": false` deixa o texto só para colar com Ctrl+V.
 - `"threads"`: núcleos na transcrição (padrão 4).
@@ -172,9 +195,26 @@ python\python.exe testes\test_scriva.py
 ```
 
 Os testes cobrem limpeza de texto, configuração, histórico, saída por
-app, protótipos Win32, nível do microfone, o nome/ícone/logo do Scriva
-e a animação de gravação (antialias, raio fracionário, onda fluida,
-quadro inteiro e taxa de quadros).
+app, protótipos Win32, nível do microfone, o nome/ícone/logo do Scriva,
+a animação de gravação (antialias, raio fracionário, onda fluida,
+quadro inteiro e taxa de quadros) e a repaginação premium (posição da
+pílula nas 6 posições, persistência de animação/posição, excluir e
+limpar histórico, diário em arquivo local, datas em português, textos e
+pintura da janela).
+
+Testes de interface com evidência visual (gravam capturas em
+`evidencias/`):
+
+```
+python\python.exe testes\teste_interface.py    (janela, pílula em 3 posições, excluir, diário, persistência)
+python\python.exe testes\teste_real_motor.py   (F2/F10/Ctrl+Alt+V com o Parakeet real e fala sintética)
+```
+
+- `scriva_ui.py` — kit de pintura (GDI+ para formas, GDI para texto).
+- `testes\teste_interface.py` e `testes\teste_real_motor.py` — roteiros
+  que rodam o app numa pasta descartável e salvam as capturas em
+  `evidencias/` (janela nova, pílula em várias posições, exclusão de
+  ditado, diário salvo, persistência ao reabrir).
 
 ## Requisitos e peso
 

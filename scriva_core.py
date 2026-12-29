@@ -23,6 +23,7 @@ PADRAO = {
     "max_segundos": 120,
     "som": True,
     "animacao": True,  # janelinha "Gravando…" na tela (false desliga)
+    "posicao_animacao": "inferior-centro",  # onde a pílula aparece na tela
     "janela_ao_abrir": True,  # mostra a janela principal ao abrir o Scriva
     "vocabulario": [],  # nomes que o Scriva deve conhecer
     "substituicoes": {},  # {"scriva": "Scriva", ...} palavra inteira
@@ -181,6 +182,86 @@ def _reescrever_opencode(texto, cfg):
         return texto
 
 
+POSICOES = (
+    "superior-esquerda",
+    "superior-centro",
+    "superior-direita",
+    "inferior-esquerda",
+    "inferior-centro",
+    "inferior-direita",
+)  # 6 posições da pílula de gravação (linha x coluna)
+
+
+def posicao_pilula(posicao, largura, altura, area, margem=24):
+    """Canto superior esquerdo da pílula dentro da área útil da tela.
+    area = (esquerda, topo, direita, base)."""
+    esq, topo, dir_, base = area
+    partes = str(posicao or "").split("-")
+    if len(partes) != 2 or posicao not in POSICOES:
+        partes = PADRAO["posicao_animacao"].split("-")
+    linha, coluna = partes
+    x = {
+        "esquerda": esq + margem,
+        "centro": esq + (dir_ - esq - largura) // 2,
+        "direita": dir_ - largura - margem,
+    }[coluna]
+    y = {
+        "superior": topo + margem,
+        "inferior": base - altura - margem,
+    }[linha]
+    return int(x), int(y)
+
+
+MESES = (
+    "janeiro",
+    "fevereiro",
+    "março",
+    "abril",
+    "maio",
+    "junho",
+    "julho",
+    "agosto",
+    "setembro",
+    "outubro",
+    "novembro",
+    "dezembro",
+)
+
+
+def data_por_extenso(dia):
+    """date/datetime -> '29 de dezembro de 2026'."""
+    return f"{dia.day} de {MESES[dia.month - 1]} de {dia.year}"
+
+
+def rotulo_dia(dia, hoje=None):
+    """Rótulo curto do seletor de data do diário."""
+    hoje = hoje or datetime.now()
+    hoje = hoje.date() if hasattr(hoje, "date") else hoje
+    dia = dia.date() if hasattr(dia, "date") else dia
+    if dia == hoje:
+        return f"Hoje, {dia.day} de {MESES[dia.month - 1]}"
+    if (hoje - dia).days == 1:
+        return f"Ontem, {dia.day} de {MESES[dia.month - 1]}"
+    if dia.year == hoje.year:
+        return f"{dia.day} de {MESES[dia.month - 1]}"
+    return f"{dia.day} de {MESES[dia.month - 1]} de {dia.year}"
+
+
+def nome_modelo(caminho):
+    """Nome amigável do modelo de voz para a janela."""
+    nome = Path(str(caminho or "")).name.lower()
+    if "parakeet" in nome:
+        return "Parakeet TDT 0.6B"
+    if "qwen3-asr" in nome or "qwen3_asr" in nome:
+        return "Qwen3-ASR 0.6B"
+    if "large-v3-turbo" in nome:
+        return "Whisper Large v3 Turbo"
+    for tam in ("tiny", "base", "small", "medium"):
+        if f"ggml-{tam}" in nome:
+            return f"Whisper {tam.capitalize()}"
+    return Path(str(caminho or "")).stem or "Modelo"
+
+
 def carregar_config(caminho):
     cfg = dict(PADRAO)
     try:
@@ -201,6 +282,9 @@ def carregar_config(caminho):
     cfg["historico_dias"] = int(cfg["historico_dias"])
     if not isinstance(cfg["vocabulario"], list):
         cfg["vocabulario"] = []
+    cfg["animacao"] = bool(cfg["animacao"])
+    if cfg["posicao_animacao"] not in POSICOES:
+        cfg["posicao_animacao"] = PADRAO["posicao_animacao"]
     return cfg
 
 
@@ -403,6 +487,99 @@ def estatisticas_historico(base, desde=""):
         "segundos_falados": round(segundos),
         "palavras_por_minuto": round(palavras / (segundos / 60)) if segundos else 0,
     }
+
+
+def _gravar_historico(base, entradas):
+    arq = _arquivo_historico(base)
+    texto = "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in entradas)
+    tmp = arq.with_suffix(".jsonl.tmp")
+    tmp.write_text(texto, encoding="utf-8")
+    os.replace(tmp, arq)
+
+
+def excluir_historico(base, indice):
+    """Exclui a entrada de índice 'indice' (ordem do arquivo, 0 = mais antiga)."""
+    entradas = ler_historico(base)
+    try:
+        indice = int(indice)
+    except (TypeError, ValueError):
+        return False
+    if not 0 <= indice < len(entradas):
+        return False
+    del entradas[indice]
+    _gravar_historico(base, entradas)
+    return True
+
+
+def limpar_historico(base):
+    """Apaga todos os ditados do histórico; devolve quantos havia."""
+    entradas = ler_historico(base)
+    _gravar_historico(base, [])
+    return len(entradas)
+
+
+# -------------------------------------------------------------------- diário
+def _arquivo_diario(base):
+    return Path(base) / "diario.json"
+
+
+def ler_diario(base):
+    """{'AAAA-MM-DD': {'texto': '...', 'atualizado': 'iso'}}"""
+    try:
+        dados = json.loads(Path(_arquivo_diario(base)).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(dados, dict):
+        return {}
+    saida = {}
+    for data, item in dados.items():
+        if isinstance(item, dict) and str(item.get("texto") or "").strip():
+            saida[str(data)[:10]] = {
+                "texto": str(item["texto"]).strip(),
+                "atualizado": str(item.get("atualizado") or ""),
+            }
+        elif isinstance(item, str) and item.strip():
+            saida[str(data)[:10]] = {"texto": item.strip(), "atualizado": ""}
+    return saida
+
+
+def salvar_diario(base, data, texto, agora=None):
+    """Grava (ou atualiza) a entrada do dia em diario.json. Texto vazio remove
+    a entrada e devolve None."""
+    try:
+        data = datetime.fromisoformat(str(data)).strftime("%Y-%m-%d")
+    except ValueError:
+        raise ValueError("data inválida do diário")
+    diario = ler_diario(base)
+    texto = (texto or "").replace("\r\n", "\n").strip()
+    if not texto:
+        diario.pop(data, None)
+        entrada = None
+    else:
+        agora = agora or datetime.now()
+        entrada = {
+            "texto": texto,
+            "atualizado": agora.isoformat(timespec="seconds"),
+        }
+        diario[data] = entrada
+    arq = _arquivo_diario(base)
+    tmp = arq.with_suffix(".json.tmp")
+    tmp.write_text(
+        json.dumps(diario, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(tmp, arq)
+    return entrada
+
+
+def entradas_diario(base, antes_de=None, limite=60):
+    """Entradas do diário da mais recente para a mais antiga.
+    antes_de (AAAA-MM-DD) limita às datas anteriores a ela."""
+    diario = ler_diario(base)
+    chaves = sorted(diario, reverse=True)
+    if antes_de:
+        chaves = [k for k in chaves if k < str(antes_de)[:10]]
+    return [(k, diario[k]) for k in chaves[: max(0, int(limite))]]
 
 
 # ------------------------------------------------------------------ reuniões
